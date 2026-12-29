@@ -1,0 +1,19 @@
+{
+  "name": "opencode-screen-shape-sync",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-26",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": {
+    "crons": ["*/30 * * * *"]
+  },
+  "vars": {
+    "MANIFEST_URL": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/manifest.json"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SCREEN_SHAPE",
+      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+    }
+  ]
+}

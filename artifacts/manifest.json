@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "channel": "stable",
+  "revision": 1,
+  "shapeId": "ocshape_358ff0d5c6c4b6ed",
+  "sha256": "4246f7e697fc95d31561f4dd79c1f68ab95bf7a44b63ccc8dba72d635f883597",
+  "shapeUrl": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/shapes/4246f7e697fc95d31561f4dd79c1f68ab95bf7a44b63ccc8dba72d635f883597.json",
+  "source": {
+    "repo": "anomalyco/opencode",
+    "tag": "v2.6.7",
+    "commit": "e78283a2217c8c7501c5b45a4687ab1781f8e8c2",
+    "license": "MIT"
+  },
+  "generatedAt": "2026-12-29T05:46:13.481Z",
+  "publishedAt": "2026-12-29T05:53:51.896Z"
+}

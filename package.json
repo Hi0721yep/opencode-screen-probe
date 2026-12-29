@@ -1,0 +1,15 @@
+{
+  "name": "opencode-screen-probe",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Derives and publishes the official OpenCode screening request shape artifact.",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "validate": "node tools/screen-shape/validate-cli.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
