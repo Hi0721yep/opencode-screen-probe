@@ -145,8 +145,9 @@ KV layout:
 | `screen-shape/v1/previous` | previous active envelope |
 | `screen-shape/v1/history/<revision>` | immutable envelope for that revision |
 
-Deploying the Worker (replace `REPLACE_WITH_KV_NAMESPACE_ID` in
-`cron-worker/wrangler.jsonc` with a real KV namespace ID first):
+Deploying the Worker (the config is bound to the shared `SCREEN_SHAPE` KV
+namespace; deploy from a location where your Cloudflare credentials are set
+locally, never commit tokens):
 
 ```bash
 npx wrangler deploy --config cron-worker/wrangler.jsonc
