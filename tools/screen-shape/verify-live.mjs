@@ -9,13 +9,17 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { validateScreenShape } from './validate.mjs';
 
+const execFileAsync = promisify(execFile);
+
 export const DEFAULT_RELAYS_URL = 'https://zip.cm.edu.kg/all.txt';
-export const DEFAULT_ATTEMPTS = 40;
-export const DEFAULT_TIMEOUT_SEC = 15;
+export const DEFAULT_ATTEMPTS = 500;
+export const DEFAULT_CONCURRENCY = 12;
+export const DEFAULT_TIMEOUT_SEC = 12;
 
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const HEX_PAIRS = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
@@ -346,7 +350,7 @@ function summarizeBodyPreview(text) {
   return String(text || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
-function runCurlAttempt({ relay, shape, profile, timeoutSec, tmpDir, attempt }) {
+async function runCurlAttempt({ relay, shape, profile, timeoutSec, tmpDir, attempt }) {
   const startedAt = Date.now();
   const request = buildScreenRequest(shape);
   const ciphers = cipherArguments(profile);
@@ -374,27 +378,32 @@ function runCurlAttempt({ relay, shape, profile, timeoutSec, tmpDir, attempt }) 
     '--write-out', '%{http_code}',
     '--url', `https://${shape.request.host}${shape.request.path}`,
   );
-  const result = spawnSync('curl', args, { encoding: 'utf8', timeout: (timeoutSec + 5) * 1000, maxBuffer: 1024 * 1024 });
-  const elapsedMs = Date.now() - startedAt;
   const base = {
     relay: formatRelayAddress(relay),
-    elapsedMs,
     workspacePath: request.workspacePath,
     projectId: request.projectId,
     sessionId: request.sessionId,
   };
-  if (result.error) {
-    return { ...base, ok: false, status: 0, kind: 'curl_error', error: String(result.error.message || result.error).slice(0, 300) };
+  let result;
+  try {
+    result = await execFileAsync('curl', args, {
+      encoding: 'utf8',
+      timeout: (timeoutSec + 5) * 1000,
+      maxBuffer: 1024 * 1024,
+    });
+  } catch (err) {
+    const elapsedMs = Date.now() - startedAt;
+    let error;
+    if (err?.killed) error = `curl timed out after ${timeoutSec + 5}s`;
+    else if (typeof err?.code === 'number') error = `curl exit ${err.code}: ${String(err?.stderr || '').trim().slice(0, 300)}`;
+    else error = String(err?.message || err).slice(0, 300);
+    return { ...base, elapsedMs, ok: false, status: 0, kind: 'curl_error', error };
   }
-  if (result.status !== 0) {
-    return {
-      ...base, ok: false, status: 0, kind: 'curl_error',
-      error: `curl exit ${result.status}: ${String(result.stderr || '').trim().slice(0, 300)}`,
-    };
-  }
+  const elapsedMs = Date.now() - startedAt;
   const headRaw = fs.existsSync(headerPath) ? fs.readFileSync(headerPath, 'utf8') : '';
   const parsedHead = parseCurlHeaders(headRaw);
   const status = Number(String(result.stdout || '').trim()) || parsedHead.status || 0;
+  base.elapsedMs = elapsedMs;
   const rawBody = fs.existsSync(responseBodyPath) ? fs.readFileSync(responseBodyPath) : Buffer.alloc(0);
   let decodedBody = new Uint8Array(rawBody);
   let decodeError = null;
@@ -459,6 +468,7 @@ function parseArgs(argv) {
     relaysUrl: process.env.SCREEN_VERIFY_RELAYS_URL || DEFAULT_RELAYS_URL,
     relays: [],
     attempts: DEFAULT_ATTEMPTS,
+    concurrency: DEFAULT_CONCURRENCY,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
     out: null,
     help: false,
@@ -478,6 +488,7 @@ function parseArgs(argv) {
     else if (arg === '--relays-url') opts.relaysUrl = value();
     else if (arg === '--relay') opts.relays.push(value());
     else if (arg === '--attempts') opts.attempts = Number(value());
+    else if (arg === '--concurrency') opts.concurrency = Number(value());
     else if (arg === '--timeout-sec') opts.timeoutSec = Number(value());
     else if (arg === '--out') opts.out = value();
     else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
@@ -485,8 +496,11 @@ function parseArgs(argv) {
     else throw new Error(`unexpected positional argument ${arg}`);
   }
   if (opts.shape && opts.manifest) throw new Error('choose only one of --shape and --manifest');
-  if (!Number.isInteger(opts.attempts) || opts.attempts < 1 || opts.attempts > 50) {
-    throw new Error('--attempts must be an integer between 1 and 50');
+  if (!Number.isInteger(opts.attempts) || opts.attempts < 1 || opts.attempts > 1000) {
+    throw new Error('--attempts must be an integer between 1 and 1000');
+  }
+  if (!Number.isInteger(opts.concurrency) || opts.concurrency < 1 || opts.concurrency > 32) {
+    throw new Error('--concurrency must be an integer between 1 and 32');
   }
   if (!Number.isFinite(opts.timeoutSec) || opts.timeoutSec <= 0 || opts.timeoutSec > 120) {
     throw new Error('--timeout-sec must be between 0 and 120');
@@ -516,7 +530,8 @@ Options:
   --tls-profile <path>   TLS profile JSON or manifest (default: artifacts/tls-profile/manifest.json)
   --relays-url <url>     Relay source URL (default: ${DEFAULT_RELAYS_URL})
   --relay <host:port>    Explicit relay candidate; repeatable (skips relay source fetch)
-  --attempts <n>         Maximum relay candidates to try (default: ${DEFAULT_ATTEMPTS}, max 50)
+  --attempts <n>         Maximum relay candidates to try (default: ${DEFAULT_ATTEMPTS}, max 1000)
+  --concurrency <n>      Parallel relay attempts (default: ${DEFAULT_CONCURRENCY}, max 32)
   --timeout-sec <n>      Per-attempt curl timeout (default: ${DEFAULT_TIMEOUT_SEC})
   --out <path>           Write the JSON result to a file`);
     return { ok: true, help: true };
@@ -539,31 +554,41 @@ Options:
   }
   const selected = shuffledRelays(candidates).slice(0, Math.min(opts.attempts, candidates.length));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-screen-verify-'));
-  const attempts = [];
+  const attempts = new Array(selected.length);
+  let nextIndex = 0;
   let success = null;
   try {
-    for (let i = 0; i < selected.length; i++) {
-      const attempt = runCurlAttempt({
-        relay: selected[i],
-        shape: loadedShape.shape,
-        profile: loadedProfile.profile,
-        timeoutSec: opts.timeoutSec,
-        tmpDir,
-        attempt: i + 1,
-      });
-      attempts.push(attempt);
-      console.error(
-        `attempt ${i + 1}/${selected.length} ${attempt.relay} -> ` +
-        (attempt.ok ? `HTTP 200 (${attempt.finishReason || 'finish'})` : `${attempt.kind}${attempt.status ? ` ${attempt.status}` : ''}`),
-      );
-      if (attempt.ok) {
-        success = attempt;
-        break;
+    const runWorker = async () => {
+      for (;;) {
+        if (success) return;
+        const index = nextIndex++;
+        if (index >= selected.length) return;
+        const attempt = await runCurlAttempt({
+          relay: selected[index],
+          shape: loadedShape.shape,
+          profile: loadedProfile.profile,
+          timeoutSec: opts.timeoutSec,
+          tmpDir,
+          attempt: index + 1,
+        });
+        attempts[index] = attempt;
+        console.error(
+          `attempt ${index + 1}/${selected.length} ${attempt.relay} -> ` +
+          (attempt.ok ? `HTTP 200 (${attempt.finishReason || 'finish'})` : `${attempt.kind}${attempt.status ? ` ${attempt.status}` : ''}`),
+        );
+        if (attempt.ok) {
+          if (!success) success = attempt;
+          return;
+        }
       }
-    }
+    };
+    const workerCount = Math.min(opts.concurrency, selected.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+  const performed = attempts.filter(Boolean);
+  const failures = performed.filter((attempt) => !attempt.ok);
   const summary = {
     ok: Boolean(success),
     shapeId: loadedShape.shape.shapeId,
@@ -572,10 +597,11 @@ Options:
     tlsProfileHash: loadedProfile.profile.profileHash,
     tlsProfilePath: loadedProfile.profilePath,
     relaySource: opts.relays.length > 0 ? 'explicit' : opts.relaysUrl,
-    attempts: attempts.length,
+    attempts: performed.length,
     maxAttempts: selected.length,
+    concurrency: opts.concurrency,
     success,
-    failures: attempts.filter((attempt) => !attempt.ok),
+    failures,
   };
   if (opts.out) {
     const outPath = path.resolve(opts.out);
@@ -584,7 +610,7 @@ Options:
   }
   console.log(JSON.stringify(summary, null, 2));
   if (!success) {
-    console.error(`screen live verification failed: no HTTP 200 after ${attempts.length} attempt(s)`);
+    console.error(`screen live verification failed: no HTTP 200 after ${performed.length} attempt(s)`);
     process.exitCode = 1;
   }
   return summary;

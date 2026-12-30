@@ -182,9 +182,9 @@ behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
    through a public TCP relay with the published TLS profile cipher order to
    `https://opencode.ai/inference/openai/v1/chat/completions`, and requires
    HTTP 200 plus an SSE response with a non-empty `finish_reason` and no
-   upstream error. Quota/busy 429 candidates are skipped and up to 40 relay
-   candidates from the public relay source are tried; the step fails closed if
-   no HTTP 200 is observed;
+   upstream error. Quota/busy 429 candidates are skipped and up to 500 relay
+   candidates from the public relay source are tried (12 concurrent attempts);
+   the step fails closed if no HTTP 200 is observed;
 5. publishes, and commits `artifacts/` only when something changed.
 
 `update-tls-profile.yml` uses the same live verifier with the derived TLS
@@ -251,7 +251,7 @@ decoding.
 node tools/screen-shape/verify-live.mjs \
   --manifest artifacts/manifest.json \
   --tls-profile artifacts/tls-profile/manifest.json \
-  --attempts 40
+  --attempts 500
 ```
 
 ## License
