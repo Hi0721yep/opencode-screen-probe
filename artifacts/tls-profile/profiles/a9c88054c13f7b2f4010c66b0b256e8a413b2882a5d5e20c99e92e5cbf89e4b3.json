@@ -1,0 +1,201 @@
+{
+  "schemaVersion": 2,
+  "generatedBy": "tools/tls-profile/derive.mjs",
+  "hardwareVariant": "aes_hardware",
+  "tls13": [
+    4865,
+    4866,
+    4867
+  ],
+  "tls12": [
+    49195,
+    49199,
+    49196,
+    49200,
+    52393,
+    52392,
+    49161,
+    49171,
+    49162,
+    49172,
+    156,
+    157,
+    47,
+    53
+  ],
+  "combined": [
+    4865,
+    4866,
+    4867,
+    49195,
+    49199,
+    49196,
+    49200,
+    52393,
+    52392,
+    49161,
+    49171,
+    49162,
+    49172,
+    156,
+    157,
+    47,
+    53
+  ],
+  "clientHello": {
+    "templateVersion": 1,
+    "recordVersion": 769,
+    "legacyVersion": 771,
+    "sessionIdLength": 32,
+    "cipherSuites": [
+      4865,
+      4866,
+      4867,
+      49195,
+      49199,
+      49196,
+      49200,
+      52393,
+      52392,
+      49161,
+      49171,
+      49162,
+      49172,
+      156,
+      157,
+      47,
+      53
+    ],
+    "compressionMethods": [
+      0
+    ],
+    "extensions": [
+      {
+        "type": 0,
+        "serverName": "opencode.ai"
+      },
+      {
+        "type": 23,
+        "data": ""
+      },
+      {
+        "type": 65281,
+        "data": "00"
+      },
+      {
+        "type": 10,
+        "groups": [
+          4588,
+          29,
+          23,
+          24
+        ]
+      },
+      {
+        "type": 11,
+        "data": "0100"
+      },
+      {
+        "type": 35,
+        "data": ""
+      },
+      {
+        "type": 16,
+        "protocols": [
+          "http/1.1"
+        ]
+      },
+      {
+        "type": 5,
+        "data": "0100000000"
+      },
+      {
+        "type": 13,
+        "signatureAlgorithms": [
+          1027,
+          2052,
+          1025,
+          1283,
+          2053,
+          1281,
+          2054,
+          1537,
+          2055,
+          1539,
+          513
+        ]
+      },
+      {
+        "type": 18,
+        "data": ""
+      },
+      {
+        "type": 51,
+        "keyShares": [
+          {
+            "group": 4588,
+            "length": 1216
+          },
+          {
+            "group": 29,
+            "length": 32
+          }
+        ]
+      },
+      {
+        "type": 45,
+        "data": "0101"
+      },
+      {
+        "type": 43,
+        "versions": [
+          772,
+          771
+        ]
+      }
+    ]
+  },
+  "source": {
+    "opencodeRepo": "anomalyco/opencode",
+    "opencodeTag": "v2.7.0",
+    "bunRepo": "oven-sh/bun",
+    "bunVersion": "1.4.4",
+    "bunTag": "bun-v1.4.4",
+    "boringsslRepo": "oven-sh/boringssl",
+    "boringsslCommit": "41bf9b59c2ebf277a7aa427e1ecad5cc80dd4d4f",
+    "files": [
+      {
+        "path": "include/openssl/ssl.h",
+        "sha256": "bec7e972131a431102fcf77a4e3359be0c51128d43d3a3f47f7bc26c6ecf666e",
+        "bytes": 357978
+      },
+      {
+        "path": "ssl/internal.h",
+        "sha256": "129da9a20bbc09dbca47439464841ca171d2a04f7099ce3f1e6fb689b45f4328",
+        "bytes": 189922
+      },
+      {
+        "path": "ssl/ssl_cipher.cc",
+        "sha256": "eb5a6d924a6c11c56f0c4fc4d720fa2fb91b3f449f54d0eb33c04493cea7c4c8",
+        "bytes": 43361
+      },
+      {
+        "path": "ssl/handshake_client.cc",
+        "sha256": "827656288611983dd29d30fa40f4881df2357f92fab5501072ad54984fc58737",
+        "bytes": 69195
+      },
+      {
+        "path": "ssl/ssl_lib.cc",
+        "sha256": "3b3ffa72a8101841a3f7436eadb56af53596225988ee9cdf07d454e832dbab68",
+        "bytes": 121997
+      }
+    ],
+    "opencodeBinary": {
+      "package": "@opencode/cli-linux-x64",
+      "version": "2.7.0",
+      "bytes": 274725040,
+      "sha256": "bf3ddd8cf109662af4653847461b6e557dc3cf5b1595af72bfea8dbc837f9f6a"
+    }
+  },
+  "profileHash": "faf8c1ee7052141a993130d7db11dc5d122e1f99881819ba4198b4b2c8489bc8"
+}

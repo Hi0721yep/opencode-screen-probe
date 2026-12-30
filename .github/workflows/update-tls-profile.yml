@@ -1,0 +1,156 @@
+name: Publish TLS profile
+
+on:
+  schedule:
+    # Daily check of the latest stable OpenCode release tag.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      opencode_tag:
+        description: 'Pinned OpenCode release tag (default: latest stable release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-tls-profile
+  cancel-in-progress: false
+
+jobs:
+  derive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run probe repository tests
+        run: node --test test/*.test.mjs
+
+      - name: Resolve latest stable official tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.opencode_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG:-}" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$(git ls-remote --refs --tags https://github.com/anomalyco/opencode.git 'v*' \
+              | awk '{print $2}' \
+              | sed 's#^refs/tags/##' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V \
+              | tail -n 1)"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "unsupported tag: ${tag:-<empty>}" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "resolved ${tag}"
+
+      - name: Cache official release binary
+        id: release-cache
+        uses: actions/cache@v4
+        with:
+          path: out/opencode-release
+          key: opencode-release-linux-x64-${{ steps.resolve.outputs.tag }}
+
+      - name: Download and verify official release binary
+        if: steps.release-cache.outputs.cache-hit != 'true'
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          meta="$(curl -fsSL --retry 3 --retry-delay 2 "https://registry.npmjs.org/@opencode%2fcli-linux-x64/${version}")"
+          pkg_version="$(printf '%s' "$meta" | jq -r '.version // empty')"
+          tarball="$(printf '%s' "$meta" | jq -r '.dist.tarball // empty')"
+          shasum="$(printf '%s' "$meta" | jq -r '.dist.shasum // empty')"
+          integrity="$(printf '%s' "$meta" | jq -r '.dist.integrity // empty')"
+          if [ "$pkg_version" != "$version" ]; then
+            echo "package version mismatch: expected ${version}, got ${pkg_version:-<empty>}" >&2
+            exit 1
+          fi
+          if [ -z "$tarball" ] || [ -z "$shasum" ] || [ -z "$integrity" ]; then
+            echo "incomplete npm metadata for @opencode/cli-linux-x64@${version}" >&2
+            exit 1
+          fi
+          mkdir -p out/opencode-release
+          tarball_file="out/opencode-cli-linux-x64-${version}.tgz"
+          curl -fsSL --retry 3 --retry-delay 2 "$tarball" -o "$tarball_file"
+          echo "${shasum}  ${tarball_file}" | sha1sum -c -
+          INTEGRITY="$integrity" TARBALL="$tarball_file" node <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const integrity = process.env.INTEGRITY || '';
+          const file = process.env.TARBALL || '';
+          const dash = integrity.indexOf('-');
+          const algorithm = integrity.slice(0, dash);
+          const expected = integrity.slice(dash + 1);
+          if (!algorithm || !expected) throw new Error(`invalid integrity value: ${integrity}`);
+          const actual = crypto.createHash(algorithm).update(fs.readFileSync(file)).digest('base64');
+          if (actual !== expected) throw new Error('npm dist.integrity mismatch');
+          console.log(`verified ${integrity}`);
+          NODE
+          tar -xzf "$tarball_file" -C out/opencode-release
+          out/opencode-release/package/bin/opencode --version
+
+      - name: Derive versioned TLS profile by capturing fresh and resumed official ClientHello
+        id: derive
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node tools/tls-profile/derive.mjs \
+            --binary out/opencode-release/package/bin/opencode \
+            --opencode-tag "$TAG" \
+            --out tls_profile.generated.json
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const fs = require('node:fs');
+          const p = JSON.parse(fs.readFileSync('tls_profile.generated.json', 'utf8'));
+          console.log(`profile_hash=${p.profileHash}`);
+          console.log(`opencode_tag=${p.source.opencodeTag}`);
+          console.log(`bun_version=${p.source.bunVersion}`);
+          console.log(`boringssl_commit=${p.source.boringsslCommit}`);
+          console.log(`schema_version=${p.schemaVersion}`);
+          console.log(`binary_sha256=${p.source.opencodeBinary?.sha256 || ''}`);
+          NODE
+
+      - name: Upload generated profile artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tls-profile-${{ steps.derive.outputs.opencode_tag }}-${{ steps.derive.outputs.profile_hash }}
+          path: tls_profile.generated.json
+          retention-days: 30
+
+      - name: Publish profile artifact and manifest
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node tools/tls-profile/publish.mjs \
+            --profile tls_profile.generated.json \
+            --artifacts artifacts \
+            --repo "$REPO"
+
+      - name: Commit artifact update
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- artifacts/tls-profile)" ]; then
+            echo "TLS profile artifact unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add artifacts/tls-profile
+          git commit -m "chore: publish tls profile ${TAG}"
+          git push

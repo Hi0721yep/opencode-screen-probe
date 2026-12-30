@@ -8,7 +8,8 @@
     "crons": ["*/30 * * * *"]
   },
   "vars": {
-    "MANIFEST_URL": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/manifest.json"
+    "MANIFEST_URL": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/manifest.json",
+    "TLS_PROFILE_MANIFEST_URL": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/tls-profile/manifest.json"
   },
   "kv_namespaces": [
     {

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "profileHash": "faf8c1ee7052141a993130d7db11dc5d122e1f99881819ba4198b4b2c8489bc8",
+  "sha256": "a9c88054c13f7b2f4010c66b0b256e8a413b2882a5d5e20c99e92e5cbf89e4b3",
+  "profileUrl": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/tls-profile/profiles/a9c88054c13f7b2f4010c66b0b256e8a413b2882a5d5e20c99e92e5cbf89e4b3.json",
+  "source": {
+    "opencodeTag": "v2.7.0",
+    "bunVersion": "1.4.4",
+    "boringsslCommit": "41bf9b59c2ebf277a7aa427e1ecad5cc80dd4d4f"
+  },
+  "publishedAt": "2026-12-30T09:10:25.729Z"
+}

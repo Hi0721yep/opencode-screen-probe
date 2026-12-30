@@ -10,6 +10,7 @@
   },
   "scripts": {
     "validate": "node tools/screen-shape/validate-cli.mjs",
+    "derive-profile": "node tools/tls-profile/derive.mjs",
     "test": "node --test test/*.test.mjs"
   }
 }

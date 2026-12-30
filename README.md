@@ -1,7 +1,7 @@
 # opencode-screen-probe
 
 Public probing and artifact pipeline for the official OpenCode free-tier
-screening request shape.
+screening request shape and TLS ClientHello profile.
 
 This repository only contains:
 
@@ -13,8 +13,11 @@ This repository only contains:
 - a GitHub Actions workflow that resolves the latest stable official tag and
   commit, downloads and verifies the matching release binary, derives the
   shape, and publishes it to `artifacts/`;
-- a scheduled Cloudflare Cron Worker that pulls the published artifact into a
-  KV namespace.
+- a TLS profile derivation workflow that captures fresh and resumed official
+  ClientHello records, verifies them, and publishes an immutable profile +
+  manifest under `artifacts/tls-profile/`;
+- a scheduled Cloudflare Cron Worker that pulls both published manifests into a
+  KV namespace (`screen-shape/v1/active` and `tls-profile/v1/active`).
 
 Running a source checkout instead of the release binary is intentionally not
 supported: the `local` channel enables experimental flags (`full_codemode`,
