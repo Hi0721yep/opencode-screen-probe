@@ -12,7 +12,8 @@ This repository only contains:
   artifact;
 - a GitHub Actions workflow that resolves the latest stable official tag and
   commit, downloads and verifies the matching release binary, derives the
-  shape, and publishes it to `artifacts/`;
+  shape, live-verifies that a fresh request built from it returns HTTP 200 and
+  a completed SSE response, and publishes it to `artifacts/`;
 - a TLS profile derivation workflow that captures fresh and resumed official
   ClientHello records, verifies them, and publishes an immutable profile +
   manifest under `artifacts/tls-profile/`;
@@ -175,10 +176,21 @@ behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
 3. derives from that release binary (verifying `--version` and logging the
    binary SHA-256) with a deterministic `generatedAt` reused when the published
    manifest already targets the same tag;
-4. validates, publishes, and commits `artifacts/` only when something changed.
+4. validates the shape, then runs `tools/screen-shape/verify-live.mjs`: it
+   builds a fresh screen request from the derived shape (rotating workspace,
+   matching `x-opencode-project`, session, date and trace ids), sends it
+   through a public TCP relay with the published TLS profile cipher order to
+   `https://opencode.ai/inference/openai/v1/chat/completions`, and requires
+   HTTP 200 plus an SSE response with a non-empty `finish_reason` and no
+   upstream error. Quota/busy 429 candidates are skipped and up to 40 relay
+   candidates from the public relay source are tried; the step fails closed if
+   no HTTP 200 is observed;
+5. publishes, and commits `artifacts/` only when something changed.
 
-No secrets are required; `GITHUB_TOKEN` with `contents: write` is used only to
-commit artifact updates back to this repository.
+`update-tls-profile.yml` uses the same live verifier with the derived TLS
+profile before publishing a new profile. No secrets are required and CI never
+calls the production admin API; `GITHUB_TOKEN` with `contents: write` is used
+only to commit artifact updates back to this repository.
 
 ## Cron Worker
 
@@ -227,8 +239,20 @@ node --test test/*.test.mjs
 
 Tests cover validator rejection cases, manifest/artifact fetch, SHA-256 and
 schema mismatch handling, stale revisions, corrupt-active repair, revision
-write ordering (`previous` → `history` → `active`), KV error handling, and
-screen-wire TLS record parsing/request-layout derivation.
+write ordering (`previous` → `history` → `active`), KV error handling,
+screen-wire TLS record parsing/request-layout derivation, fresh
+workspace/project request building, placeholder expansion, relay-list parsing,
+TLS cipher-order mapping, SSE finish/error inspection and compressed response
+decoding.
+
+`verify-live.mjs` can also be run locally:
+
+```bash
+node tools/screen-shape/verify-live.mjs \
+  --manifest artifacts/manifest.json \
+  --tls-profile artifacts/tls-profile/manifest.json \
+  --attempts 40
+```
 
 ## License
 

@@ -30,6 +30,9 @@ jobs:
         with:
           node-version: 24
 
+      - name: Run probe repository tests
+        run: node --test test/*.test.mjs
+
       - name: Resolve latest stable official tag and commit
         id: resolve
         env:
@@ -142,6 +145,13 @@ jobs:
             --generated-at "$generated_at" \
             --out out/shape.json
           node tools/screen-shape/validate-cli.mjs out/shape.json
+
+      - name: Verify derived screen request returns HTTP 200
+        run: |
+          node tools/screen-shape/verify-live.mjs \
+            --shape out/shape.json \
+            --tls-profile artifacts/tls-profile/manifest.json \
+            --out out/screen-live-verify.json
 
       - name: Publish manifest and immutable shape
         env:

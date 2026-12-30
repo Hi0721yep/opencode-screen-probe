@@ -123,6 +123,13 @@ jobs:
           console.log(`binary_sha256=${p.source.opencodeBinary?.sha256 || ''}`);
           NODE
 
+      - name: Verify screen request with derived TLS profile returns HTTP 200
+        run: |
+          node tools/screen-shape/verify-live.mjs \
+            --manifest artifacts/manifest.json \
+            --tls-profile tls_profile.generated.json \
+            --out out/screen-live-verify.json
+
       - name: Upload generated profile artifact
         uses: actions/upload-artifact@v4
         with:
