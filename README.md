@@ -178,13 +178,14 @@ behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
    manifest already targets the same tag;
 4. validates the shape, then runs `tools/screen-shape/verify-live.mjs`: it
    builds a fresh screen request from the derived shape (rotating workspace,
-   matching `x-opencode-project`, session, date and trace ids), sends it
-   through a public TCP relay with the published TLS profile cipher order to
+   matching `x-opencode-project`, session, date and trace ids), sends it with
+   the published TLS profile cipher order directly to
    `https://opencode.ai/inference/openai/v1/chat/completions`, and requires
    HTTP 200 plus an SSE response with a non-empty `finish_reason` and no
-   upstream error. Quota/busy 429 candidates are skipped and up to 500 relay
-   candidates from the public relay source are tried (12 concurrent attempts);
-   the step fails closed if no HTTP 200 is observed;
+   upstream error. If the direct attempt fails (for example a 429 quota
+   response on a shared runner IP), it falls back to up to 500 public relay
+   candidates from the relay source (12 concurrent attempts); the step fails
+   closed if no HTTP 200 is observed;
 5. publishes, and commits `artifacts/` only when something changed.
 
 `update-tls-profile.yml` uses the same live verifier with the derived TLS
@@ -250,9 +251,12 @@ decoding.
 ```bash
 node tools/screen-shape/verify-live.mjs \
   --manifest artifacts/manifest.json \
-  --tls-profile artifacts/tls-profile/manifest.json \
-  --attempts 500
+  --tls-profile artifacts/tls-profile/manifest.json
 ```
+
+Direct connection is attempted first. Use `--no-direct` to skip it, or
+`--relay host:port` (repeatable) to send only through explicit relays; the
+fallback relay pool defaults to 500 candidates with 12 concurrent attempts.
 
 ## License
 

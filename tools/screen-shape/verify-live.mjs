@@ -350,7 +350,7 @@ function summarizeBodyPreview(text) {
   return String(text || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
-async function runCurlAttempt({ relay, shape, profile, timeoutSec, tmpDir, attempt }) {
+async function runCurlAttempt({ relay = null, shape, profile, timeoutSec, tmpDir, attempt }) {
   const startedAt = Date.now();
   const request = buildScreenRequest(shape);
   const ciphers = cipherArguments(profile);
@@ -367,9 +367,9 @@ async function runCurlAttempt({ relay, shape, profile, timeoutSec, tmpDir, attem
     '--tls13-ciphers', ciphers.tls13,
     '--connect-timeout', '5',
     '--max-time', String(timeoutSec),
-    '--connect-to', `opencode.ai:443:${formatRelayAddress(relay)}`,
-    '--header', 'Accept-Encoding: gzip, deflate, br, zstd',
   ];
+  if (relay) args.push('--connect-to', `opencode.ai:443:${formatRelayAddress(relay)}`);
+  args.push('--header', 'Accept-Encoding: gzip, deflate, br, zstd');
   for (const header of request.headers) args.push('--header', `${header.name}: ${header.value}`);
   args.push(
     '--data-binary', `@${bodyPath}`,
@@ -379,7 +379,7 @@ async function runCurlAttempt({ relay, shape, profile, timeoutSec, tmpDir, attem
     '--url', `https://${shape.request.host}${shape.request.path}`,
   );
   const base = {
-    relay: formatRelayAddress(relay),
+    relay: relay ? formatRelayAddress(relay) : 'direct',
     workspacePath: request.workspacePath,
     projectId: request.projectId,
     sessionId: request.sessionId,
@@ -470,6 +470,7 @@ function parseArgs(argv) {
     attempts: DEFAULT_ATTEMPTS,
     concurrency: DEFAULT_CONCURRENCY,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
+    noDirect: false,
     out: null,
     help: false,
   };
@@ -490,6 +491,7 @@ function parseArgs(argv) {
     else if (arg === '--attempts') opts.attempts = Number(value());
     else if (arg === '--concurrency') opts.concurrency = Number(value());
     else if (arg === '--timeout-sec') opts.timeoutSec = Number(value());
+    else if (arg === '--no-direct') opts.noDirect = true;
     else if (arg === '--out') opts.out = value();
     else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
     else if (opts.shape === null && opts.manifest === null) opts.shape = arg;
@@ -529,8 +531,9 @@ Options:
   --manifest <path>      Shape manifest JSON (loads shapes/<sha256>.json next to it)
   --tls-profile <path>   TLS profile JSON or manifest (default: artifacts/tls-profile/manifest.json)
   --relays-url <url>     Relay source URL (default: ${DEFAULT_RELAYS_URL})
-  --relay <host:port>    Explicit relay candidate; repeatable (skips relay source fetch)
-  --attempts <n>         Maximum relay candidates to try (default: ${DEFAULT_ATTEMPTS}, max 1000)
+  --relay <host:port>    Explicit relay candidate; repeatable (skips direct and relay source fetch)
+  --no-direct            Skip the direct connection attempt and use relays only
+  --attempts <n>         Maximum relay candidates to try after direct fails (default: ${DEFAULT_ATTEMPTS}, max 1000)
   --concurrency <n>      Parallel relay attempts (default: ${DEFAULT_CONCURRENCY}, max 32)
   --timeout-sec <n>      Per-attempt curl timeout (default: ${DEFAULT_TIMEOUT_SEC})
   --out <path>           Write the JSON result to a file`);
@@ -543,63 +546,98 @@ Options:
   const loadedProfile = loadTlsProfile(opts.tlsProfile);
   cipherArguments(loadedProfile.profile);
 
-  let candidates;
-  if (opts.relays.length > 0) {
-    candidates = parseRelayList(opts.relays.join('\n'));
-    if (candidates.length !== opts.relays.length) {
-      throw new Error('invalid --relay entry: expected host:port');
-    }
-  } else {
-    candidates = await fetchRelayList(opts.relaysUrl);
-  }
-  const selected = shuffledRelays(candidates).slice(0, Math.min(opts.attempts, candidates.length));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-screen-verify-'));
-  const attempts = new Array(selected.length);
-  let nextIndex = 0;
+  let directAttempt = null;
+  let relayAttempts = [];
+  let relaySource = null;
+  let maxAttempts = 0;
   let success = null;
+  let route = null;
   try {
-    const runWorker = async () => {
-      for (;;) {
-        if (success) return;
-        const index = nextIndex++;
-        if (index >= selected.length) return;
-        const attempt = await runCurlAttempt({
-          relay: selected[index],
-          shape: loadedShape.shape,
-          profile: loadedProfile.profile,
-          timeoutSec: opts.timeoutSec,
-          tmpDir,
-          attempt: index + 1,
-        });
-        attempts[index] = attempt;
-        console.error(
-          `attempt ${index + 1}/${selected.length} ${attempt.relay} -> ` +
-          (attempt.ok ? `HTTP 200 (${attempt.finishReason || 'finish'})` : `${attempt.kind}${attempt.status ? ` ${attempt.status}` : ''}`),
-        );
-        if (attempt.ok) {
-          if (!success) success = attempt;
-          return;
-        }
+    if (opts.relays.length === 0 && !opts.noDirect) {
+      directAttempt = await runCurlAttempt({
+        shape: loadedShape.shape,
+        profile: loadedProfile.profile,
+        timeoutSec: opts.timeoutSec,
+        tmpDir,
+        attempt: 'direct',
+      });
+      maxAttempts++;
+      console.error(
+        'direct -> ' +
+        (directAttempt.ok ? `HTTP 200 (${directAttempt.finishReason || 'finish'})` : `${directAttempt.kind}${directAttempt.status ? ` ${directAttempt.status}` : ''}`),
+      );
+      if (directAttempt.ok) {
+        success = directAttempt;
+        route = 'direct';
+        relaySource = 'direct';
       }
-    };
-    const workerCount = Math.min(opts.concurrency, selected.length);
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    }
+    if (!success) {
+      let candidates;
+      if (opts.relays.length > 0) {
+        candidates = parseRelayList(opts.relays.join('\n'));
+        if (candidates.length !== opts.relays.length) {
+          throw new Error('invalid --relay entry: expected host:port');
+        }
+        relaySource = 'explicit';
+      } else {
+        candidates = await fetchRelayList(opts.relaysUrl);
+        relaySource = opts.relaysUrl;
+      }
+      const selected = shuffledRelays(candidates).slice(0, Math.min(opts.attempts, candidates.length));
+      maxAttempts += selected.length;
+      const attempts = new Array(selected.length);
+      let nextIndex = 0;
+      const runWorker = async () => {
+        for (;;) {
+          if (success) return;
+          const index = nextIndex++;
+          if (index >= selected.length) return;
+          const attempt = await runCurlAttempt({
+            relay: selected[index],
+            shape: loadedShape.shape,
+            profile: loadedProfile.profile,
+            timeoutSec: opts.timeoutSec,
+            tmpDir,
+            attempt: index + 1,
+          });
+          attempts[index] = attempt;
+          console.error(
+            `attempt ${index + 1}/${selected.length} ${attempt.relay} -> ` +
+            (attempt.ok ? `HTTP 200 (${attempt.finishReason || 'finish'})` : `${attempt.kind}${attempt.status ? ` ${attempt.status}` : ''}`),
+          );
+          if (attempt.ok) {
+            if (!success) {
+              success = attempt;
+              route = 'relay';
+            }
+            return;
+          }
+        }
+      };
+      const workerCount = Math.min(opts.concurrency, selected.length);
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      relayAttempts = attempts.filter(Boolean);
+    }
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
-  const performed = attempts.filter(Boolean);
+  const performed = (directAttempt ? [directAttempt] : []).concat(relayAttempts);
   const failures = performed.filter((attempt) => !attempt.ok);
   const summary = {
     ok: Boolean(success),
+    route: route || 'none',
     shapeId: loadedShape.shape.shapeId,
     source: loadedShape.shape.source,
     shapePath: loadedShape.shapePath,
     tlsProfileHash: loadedProfile.profile.profileHash,
     tlsProfilePath: loadedProfile.profilePath,
-    relaySource: opts.relays.length > 0 ? 'explicit' : opts.relaysUrl,
+    relaySource: relaySource || (opts.relays.length > 0 ? 'explicit' : opts.relaysUrl),
     attempts: performed.length,
-    maxAttempts: selected.length,
+    maxAttempts,
     concurrency: opts.concurrency,
+    direct: directAttempt,
     success,
     failures,
   };
