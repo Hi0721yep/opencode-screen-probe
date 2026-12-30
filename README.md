@@ -132,6 +132,34 @@ a closed local proxy so the capture cannot accidentally hit the real upstream.
 `manifest.revision` only when the artifact content changes, and leaves the
 manifest untouched when the derived bytes match the already-published artifact.
 
+## Screen wire capture
+
+`tools/screen-wire/capture.mjs` captures the official release binary's screen
+request behavior against a loopback TLS mock (`tools/screen-wire/capture-cli.mjs`
+writes a JSON report). All non-local proxy traffic is blocked. Scenarios:
+
+- `normal`: single fresh TLS 1.3 connection, complete SSE response, close behavior
+- `retry-keepalive`: HTTP 500 with keep-alive, then retry on the same connection
+- `retry-close`: HTTP 500 with `Connection: close`, then retry on a new connection
+- `no-done`: complete SSE response without the terminal `[DONE]` event
+- `stall-after-finish`: `finish_reason` delivered but the declared body is never completed
+- `hrr`: server forces `HelloRetryRequest` with P-384 to capture the second ClientHello
+- `tls12`: TLS 1.2 fallback handshake and record layout
+
+Each connection records the client TLS record sequence, TCP write chunks, exact
+HTTP request head/body metadata, request record layout, and lifecycle events:
+
+```bash
+node tools/screen-wire/capture-cli.mjs \
+  --binary out/opencode-release/package/bin/opencode \
+  --tag v2.7.0 \
+  --out out/screen-wire-capture.json \
+  --raw-dir out/screen-wire-raw
+```
+
+The capture report is an investigation/reference tool for deriving transport
+behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
+
 ## GitHub Actions
 
 `.github/workflows/derive-screen-shape.yml` runs every 30 minutes and on manual
@@ -197,7 +225,8 @@ node --test test/*.test.mjs
 
 Tests cover validator rejection cases, manifest/artifact fetch, SHA-256 and
 schema mismatch handling, stale revisions, corrupt-active repair, revision
-write ordering (`previous` → `history` → `active`), and KV error handling.
+write ordering (`previous` → `history` → `active`), KV error handling, and
+screen-wire TLS record parsing/request-layout derivation.
 
 ## License
 
