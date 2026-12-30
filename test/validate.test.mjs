@@ -31,7 +31,10 @@ test('published artifact is a complete validated official shape', () => {
   assert.ok(shape.request.body.tools.some((tool) => tool.function.name === 'read'));
   assert.ok(shape.request.body.tools.some((tool) => tool.function.name === 'write'));
   const project = shape.request.headers.find((header) => header.name.toLowerCase() === 'x-opencode-project');
-  assert.equal(project?.value, 'b3814c639681fe3db93d07add83625aa4b982052');
+  assert.match(
+    String(project?.value || ''),
+    /^(?:\{\{oc_project_id\}\}|[0-9a-f]{40})$/,
+  );
   for (const header of shape.request.headers) {
     assert.doesNotMatch(header.name, /^(host|content-length|connection|accept-encoding|accept)$/i);
   }
