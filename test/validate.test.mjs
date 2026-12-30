@@ -42,6 +42,16 @@ test('published artifact is a complete validated official shape', () => {
   assert.ok(!system.includes('Provider ID: capture'));
 });
 
+test('validator accepts dynamic workspace and project placeholders', () => {
+  const candidate = clone(shape);
+  candidate.request.headers.find((header) => header.name === 'x-opencode-project').value = '{{oc_project_id}}';
+  candidate.request.body.messages = candidate.request.body.messages.map((message) => ({
+    ...message,
+    content: message.content.split('/home/user/project').join('{{oc_workspace}}'),
+  }));
+  assert.deepEqual(validateScreenShape(candidate), { ok: true, errors: [] });
+});
+
 test('validator rejects unsafe or incomplete shapes', () => {
   const cases = [];
 

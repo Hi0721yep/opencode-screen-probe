@@ -15,7 +15,6 @@ import { validateScreenShape, SCREEN_SHAPE_MAX_BYTES } from './validate.mjs';
 
 const DEFAULT_MODEL = 'deepseek-v4.1-flash-free';
 const CANONICAL_HOME = '/home/user';
-const CANONICAL_WORKSPACE = '/home/user/project';
 const TRANSPORT_HEADERS = new Set([
   'host', 'content-length', 'connection', 'accept-encoding', 'accept', 'transfer-encoding',
 ]);
@@ -54,15 +53,15 @@ function replaceAll(text, needle, replacement) {
 
 function sanitizePrompt(text, { home, workspace, tmpRoot }) {
   let out = text;
-  out = replaceAll(out, workspace, CANONICAL_WORKSPACE);
+  out = replaceAll(out, workspace, '{{oc_workspace}}');
   out = replaceAll(out, home, CANONICAL_HOME);
   out = replaceAll(out, tmpRoot, CANONICAL_HOME);
   out = out.replace(
     /Today's date: [A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{4}/g,
     "Today's date: {{oc_date}}",
   );
-  if (!out.includes(CANONICAL_WORKSPACE)) {
-    throw new Error(`sanitized prompt does not reference canonical workspace ${CANONICAL_WORKSPACE}`);
+  if (!out.includes('{{oc_workspace}}')) {
+    throw new Error('sanitized prompt does not reference the {{oc_workspace}} placeholder');
   }
   const hostHome = os.homedir();
   for (const forbidden of [home, workspace, tmpRoot, hostHome.length > 1 ? hostHome : '', '/tmp/opencode-shape-']) {
@@ -74,7 +73,6 @@ function sanitizePrompt(text, { home, workspace, tmpRoot }) {
 function normalizeHeaders(rawHeaders, { version, workspace, bodyBytes }) {
   const headers = [];
   const transportSeen = [];
-  const canonicalProjectId = sha1Hex(`directory:${CANONICAL_WORKSPACE}`);
   const capturedProjectId = sha1Hex(`directory:${workspace}`);
   let sawProject = false;
   for (const [name, value] of rawHeaders) {
@@ -120,13 +118,13 @@ function normalizeHeaders(rawHeaders, { version, workspace, bodyBytes }) {
       nextValue = '00-{{oc_trace_id}}-{{oc_span_id}}-01';
     } else if (lower === 'x-opencode-project') {
       sawProject = true;
-      // A clean non-git workspace derives its project ID from the canonical
-      // directory path. Failing here rejects a workspace nested inside a repo
-      // (where git remote/root-commit identity would replace this value).
+      // A clean non-git workspace derives its project ID from the directory
+      // path. Failing here rejects a workspace nested inside a repo (where git
+      // remote/root-commit identity would replace this value).
       if (nextValue !== capturedProjectId) {
         throw new Error(`captured project id ${nextValue} does not match clean workspace id ${capturedProjectId}`);
       }
-      nextValue = canonicalProjectId;
+      nextValue = '{{oc_project_id}}';
     } else if (['x-opencode-session', 'x-opencode-session-id', 'x-session-affinity', 'x-session-id'].includes(lower)) {
       nextValue = '{{oc_session_id}}';
     } else if (lower === 'authorization') {

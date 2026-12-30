@@ -67,8 +67,9 @@ are normalized to placeholders or canonical values and filled at request time:
 | Placeholder / value | Meaning |
 | --- | --- |
 | `{{oc_date}}` | Current UTC date in `Www Mmm DD YYYY` format |
+| `{{oc_workspace}}` | Fresh synthetic absolute workspace path generated per screening request |
 | `{{oc_session_id}}` | Official-format session ID (`ses_` + 12 hex + 14 base62) |
-| `{{oc_project_id}}` | Optional legacy 40-hex project placeholder; current shapes store the canonical clean-workspace ID `b3814c639681fe3db93d07add83625aa4b982052` (`SHA1("directory:/home/user/project")`) |
+| `{{oc_project_id}}` | `SHA1("directory:" + workspacePath)` matching the request's `{{oc_workspace}}`; legacy shapes storing the canonical clean-workspace ID `b3814c639681fe3db93d07add83625aa4b982052` (and `/home/user/project`) are normalized to the same fresh matching pair at request time |
 | `{{oc_trace_id}}` | 32-hex trace ID |
 | `{{oc_span_id}}` | 16-hex span ID |
 | `{{oc_parent_span_id}}` | 16-hex parent span ID for `b3` |
@@ -122,11 +123,12 @@ server on `127.0.0.1`, configures the CLI through `OPENCODE_CONFIG_CONTENT`
 with an isolated temporary `HOME` and workspace, runs
 `opencode run --format json ...`, records the exact first
 `POST /inference/openai/v1/chat/completions` request, returns a minimal SSE
-completion, replaces local temp paths/date/IDs with placeholders (and the
-workspace-derived project ID with the canonical clean-workspace ID), verifies
-the official transport header tail, validates the result, and exits non-zero on
-any sanitization leak or validation error. Outbound network is blocked through
-a closed local proxy so the capture cannot accidentally hit the real upstream.
+completion, replaces local temp paths/date/IDs with placeholders (workspace
+path -> `{{oc_workspace}}`, workspace-derived project ID -> `{{oc_project_id}}`),
+verifies the official transport header tail, validates the result, and exits
+non-zero on any sanitization leak or validation error. Outbound network is
+blocked through a closed local proxy so the capture cannot accidentally hit the
+real upstream.
 
 `publish.mjs` never rewrites an existing immutable shape file, bumps
 `manifest.revision` only when the artifact content changes, and leaves the

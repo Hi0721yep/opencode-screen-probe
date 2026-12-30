@@ -9,7 +9,7 @@ export const SCREEN_SHAPE_MAX_TOOLS = 256;
 export const SCREEN_SHAPE_MAX_MESSAGES = 32;
 
 const textEncoder = new TextEncoder();
-const KNOWN_TOKENS = new Set(['date', 'session_id', 'project_id', 'trace_id', 'span_id', 'parent_span_id']);
+const KNOWN_TOKENS = new Set(['date', 'workspace', 'session_id', 'project_id', 'trace_id', 'span_id', 'parent_span_id']);
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const TOOL_NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
