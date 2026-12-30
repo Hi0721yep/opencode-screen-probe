@@ -25,7 +25,12 @@ jobs:
       - name: Checkout probe repository
         uses: actions/checkout@v4
 
-      - name: Resolve latest stable official tag
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve latest stable official tag and commit
         id: resolve
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -45,45 +50,79 @@ jobs:
             echo "unsupported tag: ${tag:-<empty>}" >&2
             exit 1
           fi
+          refs=""
+          for attempt in 1 2 3; do
+            if refs="$(git ls-remote https://github.com/anomalyco/opencode.git "refs/tags/${tag}*")"; then
+              break
+            fi
+            refs=""
+            sleep 2
+          done
+          commit="$(printf '%s\n' "$refs" | awk -v peeled="refs/tags/${tag}^{}" -v plain="refs/tags/${tag}" '
+            $2 == peeled { p = $1 }
+            $2 == plain { c = $1 }
+            END { if (p != "") print p; else print c }
+          ')"
+          if ! printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "unable to resolve commit for ${tag}" >&2
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "resolved ${tag} -> ${commit}"
 
-      - name: Checkout pinned official source
+      - name: Cache official release binary
+        id: release-cache
+        uses: actions/cache@v4
+        with:
+          path: out/opencode-release
+          key: opencode-release-linux-x64-${{ steps.resolve.outputs.tag }}
+
+      - name: Download and verify official release binary
+        if: steps.release-cache.outputs.cache-hit != 'true'
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          git init official
-          git -C official remote add origin https://github.com/anomalyco/opencode.git
-          git -C official fetch --depth 1 origin "refs/tags/${TAG}"
-          git -C official checkout --detach FETCH_HEAD
-          git -C official rev-parse HEAD
+          version="${TAG#v}"
+          meta="$(curl -fsSL --retry 3 --retry-delay 2 "https://registry.npmjs.org/@opencode%2fcli-linux-x64/${version}")"
+          pkg_version="$(printf '%s' "$meta" | jq -r '.version // empty')"
+          tarball="$(printf '%s' "$meta" | jq -r '.dist.tarball // empty')"
+          shasum="$(printf '%s' "$meta" | jq -r '.dist.shasum // empty')"
+          integrity="$(printf '%s' "$meta" | jq -r '.dist.integrity // empty')"
+          if [ "$pkg_version" != "$version" ]; then
+            echo "package version mismatch: expected ${version}, got ${pkg_version:-<empty>}" >&2
+            exit 1
+          fi
+          if [ -z "$tarball" ] || [ -z "$shasum" ] || [ -z "$integrity" ]; then
+            echo "incomplete npm metadata for @opencode/cli-linux-x64@${version}" >&2
+            exit 1
+          fi
+          mkdir -p out/opencode-release
+          tarball_file="out/opencode-cli-linux-x64-${version}.tgz"
+          curl -fsSL --retry 3 --retry-delay 2 "$tarball" -o "$tarball_file"
+          echo "${shasum}  ${tarball_file}" | sha1sum -c -
+          INTEGRITY="$integrity" TARBALL="$tarball_file" node <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const integrity = process.env.INTEGRITY || '';
+          const file = process.env.TARBALL || '';
+          const dash = integrity.indexOf('-');
+          const algorithm = integrity.slice(0, dash);
+          const expected = integrity.slice(dash + 1);
+          if (!algorithm || !expected) throw new Error(`invalid integrity value: ${integrity}`);
+          const actual = crypto.createHash(algorithm).update(fs.readFileSync(file)).digest('base64');
+          if (actual !== expected) throw new Error('npm dist.integrity mismatch');
+          console.log(`verified ${integrity}`);
+          NODE
+          tar -xzf "$tarball_file" -C out/opencode-release
+          out/opencode-release/package/bin/opencode --version
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-
-      - name: Cache Bun package downloads
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-cache-${{ steps.resolve.outputs.tag }}-${{ hashFiles('official/bun.lock') }}
-          restore-keys: |
-            bun-cache-${{ steps.resolve.outputs.tag }}-
-
-      - name: Install pinned official dependencies
-        working-directory: official
-        run: bun install --frozen-lockfile --ignore-scripts --production
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Derive shape from official CLI
+      - name: Derive shape from official release binary
         id: derive
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
+          COMMIT: ${{ steps.resolve.outputs.commit }}
         run: |
           set -euo pipefail
           existing_tag="$(jq -r '.source.tag // empty' artifacts/manifest.json 2>/dev/null || true)"
@@ -97,8 +136,8 @@ jobs:
           fi
           mkdir -p out
           node tools/screen-shape/derive.mjs \
-            --official-dir official \
-            --bun "$(command -v bun)" \
+            --binary out/opencode-release/package/bin/opencode \
+            --commit "$COMMIT" \
             --tag "$TAG" \
             --generated-at "$generated_at" \
             --out out/shape.json

@@ -18,7 +18,7 @@ const SHAPE_ID_RE = /^ocshape_[0-9a-f]{16,64}$/;
 const TAG_RE = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 const TOKEN_RE = /\{\{oc_([a-z_]+)\}\}/g;
 const RESERVED_HEADER_NAMES = new Set([
-  'host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding',
+  'host', 'content-length', 'connection', 'accept-encoding', 'accept', 'transfer-encoding',
   'te', 'trailer', 'upgrade', 'proxy-connection', 'keep-alive', 'expect',
 ]);
 const BODY_KEYS = new Set([
@@ -111,6 +111,12 @@ function validateHeaders(headers, errors) {
   if (!/^opencode\/[^/\s]+\/[^/\s]+\/cli$/.test(String(get('user-agent') || ''))) {
     errors.push('User-Agent must match official opencode/<channel>/<version>/cli');
   }
+  const project = get('x-opencode-project');
+  if (!seen.has('x-opencode-project')) {
+    errors.push('x-opencode-project header is required');
+  } else if (!/^[0-9a-f]{40}$/.test(String(project || '')) && project !== '{{oc_project_id}}') {
+    errors.push('x-opencode-project must be a 40-hex project id or {{oc_project_id}}');
+  }
   if (seen.has('b3') && !/^\{\{oc_trace_id\}\}-\{\{oc_span_id\}\}-1-\{\{oc_parent_span_id\}\}$/.test(String(get('b3')))) {
     errors.push('b3 must use trace/span/parent_span placeholders');
   }
@@ -124,6 +130,9 @@ function validateTool(tool, index, errors) {
   if (!isObject(tool)) return errors.push(`${label} must be an object`);
   for (const key of Object.keys(tool)) {
     if (!['type', 'function', 'custom', 'cache_control'].includes(key)) errors.push(`${label}.${key} is not allowed`);
+  }
+  if (tool.cache_control !== undefined) {
+    checkJsonValue(tool.cache_control, `${label}.cache_control`, errors);
   }
   if (tool.type === 'function') {
     if (!isObject(tool.function)) return errors.push(`${label}.function must be an object`);
@@ -140,7 +149,14 @@ function validateTool(tool, index, errors) {
     if (tool.function.strict !== undefined && typeof tool.function.strict !== 'boolean') {
       errors.push(`${label}.function.strict must be boolean`);
     }
-    checkJsonValue(tool.function.parameters, `${label}.function.parameters`, errors);
+    if (tool.function.parameters !== undefined) {
+      checkJsonValue(tool.function.parameters, `${label}.function.parameters`, errors);
+      try {
+        if (JSON.stringify(tool.function.parameters).length > 65536) errors.push(`${label}.function.parameters is too large`);
+      } catch {
+        errors.push(`${label}.function.parameters is not JSON serializable`);
+      }
+    }
     return;
   }
   if (tool.type === 'custom') {
@@ -149,7 +165,8 @@ function validateTool(tool, index, errors) {
       errors.push(`${label}.custom.name is invalid`);
     }
     if (!safeString(tool.custom.description, 16384)) errors.push(`${label}.custom.description is invalid`);
-    checkJsonValue(tool.custom.format, `${label}.custom.format`, errors);
+    if (!isObject(tool.custom.format)) errors.push(`${label}.custom.format must be an object`);
+    else checkJsonValue(tool.custom.format, `${label}.custom.format`, errors);
     return;
   }
   errors.push(`${label}.type must be function or custom`);
@@ -229,7 +246,8 @@ export function validateScreenShape(shape) {
       errors.push('source.commit must be a 40-hex commit');
     }
     if (shape.source.license !== 'MIT') errors.push('source.license must be MIT');
-    if (shape.source.generatedAt !== undefined && Number.isNaN(Date.parse(shape.source.generatedAt))) {
+    if (shape.source.generatedAt !== undefined &&
+        (typeof shape.source.generatedAt !== 'string' || Number.isNaN(Date.parse(shape.source.generatedAt)))) {
       errors.push('source.generatedAt must be an ISO timestamp');
     }
   }

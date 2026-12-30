@@ -5,14 +5,21 @@ screening request shape.
 
 This repository only contains:
 
-- a capture harness that runs a pinned official `anomalyco/opencode` CLI
-  checkout against a local mock OpenAI-compatible endpoint;
+- a capture harness that runs the pinned official `anomalyco/opencode`
+  release binary (`@opencode/cli-linux-x64` from npm) against a local mock
+  OpenAI-compatible endpoint;
 - a sanitizer/validator that turns the captured request into a versioned shape
   artifact;
-- a GitHub Actions workflow that derives the shape for the latest stable
-  official tag and publishes it to `artifacts/`;
+- a GitHub Actions workflow that resolves the latest stable official tag and
+  commit, downloads and verifies the matching release binary, derives the
+  shape, and publishes it to `artifacts/`;
 - a scheduled Cloudflare Cron Worker that pulls the published artifact into a
   KV namespace.
+
+Running a source checkout instead of the release binary is intentionally not
+supported: the `local` channel enables experimental flags (`full_codemode`,
+`codemode_agents`, `machines`, `subagent_join`) that change the system prompt
+and tool schemas compared with production release builds.
 
 It intentionally contains no Pages Functions, Dashboard, Durable Objects, exit
 pool, or Cloudflare credentials/tokens. The runtime that uses the KV namespace
@@ -51,40 +58,52 @@ following structure (validated by `tools/screen-shape/validate.mjs`):
 - `request`: `method`, fixed `host=opencode.ai`, fixed
   `path=/inference/openai/v1/chat/completions`, `headers`, `body`
 
-The vertex request is fully rendered from official code; dynamic values are
-normalized to placeholders and filled at request time:
+The request is fully rendered by the official release binary; dynamic values
+are normalized to placeholders or canonical values and filled at request time:
 
-| Placeholder | Meaning |
+| Placeholder / value | Meaning |
 | --- | --- |
 | `{{oc_date}}` | Current UTC date in `Www Mmm DD YYYY` format |
 | `{{oc_session_id}}` | Official-format session ID (`ses_` + 12 hex + 14 base62) |
-| `{{oc_project_id}}` | 40-hex project ID |
+| `{{oc_project_id}}` | Optional legacy 40-hex project placeholder; current shapes store the canonical clean-workspace ID `b3814c639681fe3db93d07add83625aa4b982052` (`SHA1("directory:/home/user/project")`) |
 | `{{oc_trace_id}}` | 32-hex trace ID |
 | `{{oc_span_id}}` | 16-hex span ID |
 | `{{oc_parent_span_id}}` | 16-hex parent span ID for `b3` |
 
-Transport headers (`Host`, `Content-Length`, `Connection`,
-`Accept-Encoding`) are rebuilt by the runtime and are not stored in the shape.
-The source-run `User-Agent` (`opencode/local/local/cli`) is normalized to the
-release form `opencode/latest/<version>/cli`.
+Transport headers (`Connection: keep-alive`, `Accept: */*`, `Host`,
+`Accept-Encoding: gzip, deflate, br, zstd`, `Content-Length`) are rebuilt by
+the runtime in the exact order/casing emitted by the official Bun HTTP client
+and are not stored in the shape. The release binary's `User-Agent` is verified
+to be `opencode/latest/<version>/cli`. Consumers that send the advertised
+`Accept-Encoding` should decode gzip/deflate/br/zstd responses for both SSE
+validation and JSON error classification.
 
 The validator enforces a strict allowlist: fixed endpoint, `Bearer public`,
-official User-Agent shape, streaming usage, at least one tool, message roles,
-known placeholders only, header count/no CRLF, no unknown body keys, and a
-512 KiB size cap.
+official User-Agent shape, required `x-opencode-project` (40-hex or
+`{{oc_project_id}}`), streaming usage, at least one tool, message roles, known
+placeholders only, header count/no CRLF/no transport-managed headers, no
+unknown body keys, and a 512 KiB size cap.
 
 ## Local derivation
 
-Requirements: Node.js >= 22.5, Git, and Bun 1.4.4 (the pinned official version).
+Requirements: Node.js >= 22.5, Git, and the official release binary for the
+target tag (for example from `@opencode/cli-linux-x64`). Bun and a checkout are
+not required to execute the CLI.
 
 ```bash
-git clone --depth 1 --branch v2.6.7 https://github.com/anomalyco/opencode.git official
-(cd official && bun install --frozen-lockfile --ignore-scripts --production)
+version=2.6.7
+mkdir -p out
+npm pack --pack-destination out "@opencode/cli-linux-x64@${version}"
+mkdir -p out/opencode-release
+tar -xzf "out/opencode-cli-linux-x64-${version}.tgz" -C out/opencode-release
+# The source checkout is optional metadata only (version/commit verification);
+# the CLI executed below is always the release binary.
+git clone --depth 1 --branch "v${version}" https://github.com/anomalyco/opencode.git official
 
 node tools/screen-shape/derive.mjs \
+  --binary "out/opencode-release/package/bin/opencode" \
   --official-dir official \
-  --bun "$(command -v bun)" \
-  --tag v2.6.7 \
+  --tag "v${version}" \
   --generated-at 2026-12-29T05:46:13.481Z \
   --out out/shape.json
 
@@ -95,14 +114,16 @@ node tools/screen-shape/publish.mjs \
   --repo Hi0721yep/opencode-screen-probe
 ```
 
-`derive.mjs` starts a local raw TCP server on `127.0.0.1`, configures the
-official CLI through `OPENCODE_CONFIG_CONTENT` with an isolated temporary
-`HOME` and workspace, runs `opencode run --format json ...`, records the exact
-first `POST /inference/openai/v1/chat/completions` request, returns a minimal
-SSE completion, replaces local temp paths/date/IDs with placeholders, validates
-the result, and exits non-zero on any sanitization leak or validation error.
-Outbound network is blocked through a closed local proxy so the capture cannot
-accidentally hit the real upstream.
+`derive.mjs` validates the release binary's `--version`, starts a local raw TCP
+server on `127.0.0.1`, configures the CLI through `OPENCODE_CONFIG_CONTENT`
+with an isolated temporary `HOME` and workspace, runs
+`opencode run --format json ...`, records the exact first
+`POST /inference/openai/v1/chat/completions` request, returns a minimal SSE
+completion, replaces local temp paths/date/IDs with placeholders (and the
+workspace-derived project ID with the canonical clean-workspace ID), verifies
+the official transport header tail, validates the result, and exits non-zero on
+any sanitization leak or validation error. Outbound network is blocked through
+a closed local proxy so the capture cannot accidentally hit the real upstream.
 
 `publish.mjs` never rewrites an existing immutable shape file, bumps
 `manifest.revision` only when the artifact content changes, and leaves the
@@ -114,10 +135,13 @@ manifest untouched when the derived bytes match the already-published artifact.
 `workflow_dispatch` (optional stable tag input):
 
 1. resolves the latest stable official `vX.Y.Z` tag (or uses the dispatch
-   input);
-2. fetches that exact tag/commit and installs its pinned dependencies;
-3. derives from the official code with a deterministic `generatedAt` reused
-   when the published manifest already targets the same tag;
+   input) and its official commit;
+2. downloads the matching `@opencode/cli-linux-x64` release tarball, verifies
+   the npm `dist.integrity` SHA-512 and `dist.shasum` SHA-1, and caches the
+   extracted binary by tag;
+3. derives from that release binary (verifying `--version` and logging the
+   binary SHA-256) with a deterministic `generatedAt` reused when the published
+   manifest already targets the same tag;
 4. validates, publishes, and commits `artifacts/` only when something changed.
 
 No secrets are required; `GITHUB_TOKEN` with `contents: write` is used only to

@@ -24,6 +24,17 @@ test('published artifact is a complete validated official shape', () => {
   assert.ok(shape.request.body.max_completion_tokens > 32);
   const system = shape.request.body.messages.find((message) => message.role === 'system').content;
   assert.match(system, /\{\{oc_date\}\}/);
+  // The local/dev channel enables experimental flags and adds a Code Mode
+  // prompt plus tools that released builds do not send.
+  assert.ok(!system.includes('## agent(), agent.start() and llm() in Code Mode'));
+  assert.ok(!system.includes('tools.edit'));
+  assert.ok(shape.request.body.tools.some((tool) => tool.function.name === 'read'));
+  assert.ok(shape.request.body.tools.some((tool) => tool.function.name === 'write'));
+  const project = shape.request.headers.find((header) => header.name.toLowerCase() === 'x-opencode-project');
+  assert.equal(project?.value, 'b3814c639681fe3db93d07add83625aa4b982052');
+  for (const header of shape.request.headers) {
+    assert.doesNotMatch(header.name, /^(host|content-length|connection|accept-encoding|accept)$/i);
+  }
   const serialized = JSON.stringify(shape);
   assert.ok(!serialized.includes('/tmp/opencode-shape-'));
   assert.ok(!serialized.includes('opencode/latest/2.3.2/cli'));
@@ -54,6 +65,10 @@ test('validator rejects unsafe or incomplete shapes', () => {
   reservedHeader.request.headers.push({ name: 'Content-Length', value: '1' });
   cases.push(reservedHeader);
 
+  const reservedAccept = clone(shape);
+  reservedAccept.request.headers.push({ name: 'Accept', value: '*/*' });
+  cases.push(reservedAccept);
+
   const crlfHeader = clone(shape);
   crlfHeader.request.headers.find((header) => header.name.toLowerCase() === 'user-agent').value += '\r\nX-Evil: 1';
   cases.push(crlfHeader);
@@ -61,6 +76,14 @@ test('validator rejects unsafe or incomplete shapes', () => {
   const unknownPlaceholder = clone(shape);
   unknownPlaceholder.request.headers.find((header) => header.name === 'x-opencode-project').value = '{{oc_secret}}';
   cases.push(unknownPlaceholder);
+
+  const badProject = clone(shape);
+  badProject.request.headers.find((header) => header.name === 'x-opencode-project').value = 'not-a-project';
+  cases.push(badProject);
+
+  const missingProject = clone(shape);
+  missingProject.request.headers = missingProject.request.headers.filter((header) => header.name !== 'x-opencode-project');
+  cases.push(missingProject);
 
   const missingStream = clone(shape);
   delete missingStream.request.body.stream_options;
