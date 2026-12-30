@@ -1,0 +1,70 @@
+name: Verify screen request directly
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: Artifact containing the derived file to verify
+        required: true
+        type: string
+      artifact-file:
+        description: File name to locate inside the downloaded artifact
+        required: true
+        type: string
+      destination:
+        description: Workspace path where the derived file should be restored
+        required: true
+        type: string
+      verify-args:
+        description: Arguments for tools/screen-shape/verify-live.mjs
+        required: true
+        type: string
+    outputs:
+      hit:
+        description: Whether this direct probe received HTTP 200 with a completed SSE response
+        value: ${{ jobs.probe.outputs.hit }}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      hit: ${{ steps.verify.outputs.hit }}
+    steps:
+      - name: Checkout probe repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download derived artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: incoming
+
+      - name: Probe direct screen request
+        id: verify
+        env:
+          ARTIFACT_FILE: ${{ inputs.artifact-file }}
+          DESTINATION: ${{ inputs.destination }}
+          VERIFY_ARGS: ${{ inputs.verify-args }}
+        run: |
+          set -euo pipefail
+          found="$(find incoming -type f -name "$ARTIFACT_FILE" -print -quit)"
+          if [ -z "$found" ]; then
+            echo "artifact file ${ARTIFACT_FILE} not found in downloaded artifact" >&2
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$(dirname "$DESTINATION")" out
+          cp "$found" "$DESTINATION"
+          read -r -a args <<< "$VERIFY_ARGS"
+          if node tools/screen-shape/verify-live.mjs "${args[@]}" --out out/screen-live-verify.json; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "direct probe missed; a later serial probe job may still succeed" >&2
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi

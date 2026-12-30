@@ -176,22 +176,26 @@ behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
 3. derives from that release binary (verifying `--version` and logging the
    binary SHA-256) with a deterministic `generatedAt` reused when the published
    manifest already targets the same tag;
-4. validates the shape, then runs `tools/screen-shape/verify-live.mjs`: it
-   builds a fresh screen request from the derived shape (rotating workspace,
-   matching `x-opencode-project`, session, date and trace ids), sends it with
-   the published TLS profile cipher order directly to
+4. validates the shape and uploads it as a short-lived workflow artifact;
+5. runs up to five serial direct-probe child jobs (`probe_1` through
+   `probe_5`), each on a fresh GitHub-hosted runner. Every probe runs
+   `tools/screen-shape/verify-live.mjs`: it builds a fresh screen request from
+   the derived shape (rotating workspace, matching `x-opencode-project`,
+   session, date and trace ids), sends it with the published TLS profile
+   cipher order directly to
    `https://opencode.ai/inference/openai/v1/chat/completions`, and requires
    HTTP 200 plus an SSE response with a non-empty `finish_reason` and no
-   upstream error. If the direct attempt fails (for example a 429 quota
-   response on a shared runner IP), it falls back to up to 500 public relay
-   candidates from the relay source (12 concurrent attempts); the step fails
-   closed if no HTTP 200 is observed;
-5. publishes, and commits `artifacts/` only when something changed.
+   upstream error. A miss reports `hit=false` and the next serial probe runs;
+   the first `hit=true` skips all remaining probes. No relays are used;
+6. publishes and commits `artifacts/` only when at least one direct probe
+   succeeded (`hit=true`), failing closed if all probes miss or no result is
+   observed.
 
-`update-tls-profile.yml` uses the same live verifier with the derived TLS
-profile before publishing a new profile. No secrets are required and CI never
-calls the production admin API; `GITHUB_TOKEN` with `contents: write` is used
-only to commit artifact updates back to this repository.
+`update-tls-profile.yml` uses the same serial direct-probe workflow with the
+derived TLS profile before publishing a new profile. No secrets are required
+and CI never calls the production admin API; `GITHUB_TOKEN` with
+`contents: write` is used only to commit artifact updates back to this
+repository.
 
 ## Cron Worker
 
@@ -242,9 +246,9 @@ Tests cover validator rejection cases, manifest/artifact fetch, SHA-256 and
 schema mismatch handling, stale revisions, corrupt-active repair, revision
 write ordering (`previous` → `history` → `active`), KV error handling,
 screen-wire TLS record parsing/request-layout derivation, fresh
-workspace/project request building, placeholder expansion, relay-list parsing,
-TLS cipher-order mapping, SSE finish/error inspection and compressed response
-decoding.
+workspace/project request building, placeholder expansion, direct-probe CLI
+option validation, TLS cipher-order mapping, SSE finish/error inspection and
+compressed response decoding.
 
 `verify-live.mjs` can also be run locally:
 
@@ -254,9 +258,8 @@ node tools/screen-shape/verify-live.mjs \
   --tls-profile artifacts/tls-profile/manifest.json
 ```
 
-Direct connection is attempted first. Use `--no-direct` to skip it, or
-`--relay host:port` (repeatable) to send only through explicit relays; the
-fallback relay pool defaults to 500 candidates with 12 concurrent attempts.
+The verifier makes one direct connection per invocation. CI invokes it once
+per serial probe child job until one returns HTTP 200.
 
 ## License
 

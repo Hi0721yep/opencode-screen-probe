@@ -22,6 +22,10 @@ jobs:
   derive:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      opencode_tag: ${{ steps.derive.outputs.opencode_tag }}
+      profile_hash: ${{ steps.derive.outputs.profile_hash }}
     steps:
       - uses: actions/checkout@v4
 
@@ -123,18 +127,120 @@ jobs:
           console.log(`binary_sha256=${p.source.opencodeBinary?.sha256 || ''}`);
           NODE
 
-      - name: Verify screen request with derived TLS profile returns HTTP 200
+      - name: Upload derived TLS profile for serial probes
+        uses: actions/upload-artifact@v4
+        with:
+          name: derived-tls-profile
+          path: tls_profile.generated.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Each serial probe runs on a fresh GitHub-hosted runner, so it can use a
+  # different egress IP. A miss reports hit=false and the next probe job runs;
+  # the first hit=true skips all remaining probes.
+  probe_1:
+    needs: derive
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-tls-profile
+      artifact-file: tls_profile.generated.json
+      destination: out/tls_profile.generated.json
+      verify-args: --manifest artifacts/manifest.json --tls-profile out/tls_profile.generated.json
+
+  probe_2:
+    needs: [derive, probe_1]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-tls-profile
+      artifact-file: tls_profile.generated.json
+      destination: out/tls_profile.generated.json
+      verify-args: --manifest artifacts/manifest.json --tls-profile out/tls_profile.generated.json
+
+  probe_3:
+    needs: [derive, probe_1, probe_2]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' && needs.probe_2.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-tls-profile
+      artifact-file: tls_profile.generated.json
+      destination: out/tls_profile.generated.json
+      verify-args: --manifest artifacts/manifest.json --tls-profile out/tls_profile.generated.json
+
+  probe_4:
+    needs: [derive, probe_1, probe_2, probe_3]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' && needs.probe_2.outputs.hit != 'true' && needs.probe_3.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-tls-profile
+      artifact-file: tls_profile.generated.json
+      destination: out/tls_profile.generated.json
+      verify-args: --manifest artifacts/manifest.json --tls-profile out/tls_profile.generated.json
+
+  probe_5:
+    needs: [derive, probe_1, probe_2, probe_3, probe_4]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' && needs.probe_2.outputs.hit != 'true' && needs.probe_3.outputs.hit != 'true' && needs.probe_4.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-tls-profile
+      artifact-file: tls_profile.generated.json
+      destination: out/tls_profile.generated.json
+      verify-args: --manifest artifacts/manifest.json --tls-profile out/tls_profile.generated.json
+
+  publish:
+    needs: [derive, probe_1, probe_2, probe_3, probe_4, probe_5]
+    if: ${{ always() && needs.derive.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout probe repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Require at least one successful direct probe
+        env:
+          PROBE_1: ${{ needs.probe_1.outputs.hit }}
+          PROBE_2: ${{ needs.probe_2.outputs.hit }}
+          PROBE_3: ${{ needs.probe_3.outputs.hit }}
+          PROBE_4: ${{ needs.probe_4.outputs.hit }}
+          PROBE_5: ${{ needs.probe_5.outputs.hit }}
         run: |
-          node tools/screen-shape/verify-live.mjs \
-            --manifest artifacts/manifest.json \
-            --tls-profile tls_profile.generated.json \
-            --out out/screen-live-verify.json
+          set -euo pipefail
+          for hit in "$PROBE_1" "$PROBE_2" "$PROBE_3" "$PROBE_4" "$PROBE_5"; do
+            if [ "$hit" = "true" ]; then
+              echo "direct screen probe returned HTTP 200"
+              exit 0
+            fi
+          done
+          echo "no serial direct screen probe returned HTTP 200; refusing to publish" >&2
+          exit 1
+
+      - name: Download derived TLS profile
+        uses: actions/download-artifact@v4
+        with:
+          name: derived-tls-profile
+          path: incoming
+
+      - name: Normalize derived TLS profile
+        run: |
+          set -euo pipefail
+          found="$(find incoming -type f -name tls_profile.generated.json -print -quit)"
+          if [ -z "$found" ]; then
+            echo "tls_profile.generated.json not found in derived artifact" >&2
+            exit 1
+          fi
+          mkdir -p out
+          cp "$found" out/tls_profile.generated.json
 
       - name: Upload generated profile artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tls-profile-${{ steps.derive.outputs.opencode_tag }}-${{ steps.derive.outputs.profile_hash }}
-          path: tls_profile.generated.json
+          name: tls-profile-${{ needs.derive.outputs.opencode_tag }}-${{ needs.derive.outputs.profile_hash }}
+          path: out/tls_profile.generated.json
           retention-days: 30
 
       - name: Publish profile artifact and manifest
@@ -143,13 +249,13 @@ jobs:
         run: |
           set -euo pipefail
           node tools/tls-profile/publish.mjs \
-            --profile tls_profile.generated.json \
+            --profile out/tls_profile.generated.json \
             --artifacts artifacts \
             --repo "$REPO"
 
       - name: Commit artifact update
         env:
-          TAG: ${{ steps.resolve.outputs.tag }}
+          TAG: ${{ needs.derive.outputs.tag }}
         run: |
           set -euo pipefail
           if [ -z "$(git status --porcelain -- artifacts/tls-profile)" ]; then

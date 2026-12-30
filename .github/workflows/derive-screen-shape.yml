@@ -21,6 +21,8 @@ jobs:
   derive:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - name: Checkout probe repository
         uses: actions/checkout@v4
@@ -146,12 +148,114 @@ jobs:
             --out out/shape.json
           node tools/screen-shape/validate-cli.mjs out/shape.json
 
-      - name: Verify derived screen request returns HTTP 200
+      - name: Upload derived shape for serial probes
+        uses: actions/upload-artifact@v4
+        with:
+          name: derived-screen-shape
+          path: out/shape.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Each serial probe runs on a fresh GitHub-hosted runner, so it can use a
+  # different egress IP. A miss reports hit=false and the next probe job runs;
+  # the first hit=true skips all remaining probes.
+  probe_1:
+    needs: derive
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-screen-shape
+      artifact-file: shape.json
+      destination: out/shape.json
+      verify-args: --shape out/shape.json --tls-profile artifacts/tls-profile/manifest.json
+
+  probe_2:
+    needs: [derive, probe_1]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-screen-shape
+      artifact-file: shape.json
+      destination: out/shape.json
+      verify-args: --shape out/shape.json --tls-profile artifacts/tls-profile/manifest.json
+
+  probe_3:
+    needs: [derive, probe_1, probe_2]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' && needs.probe_2.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-screen-shape
+      artifact-file: shape.json
+      destination: out/shape.json
+      verify-args: --shape out/shape.json --tls-profile artifacts/tls-profile/manifest.json
+
+  probe_4:
+    needs: [derive, probe_1, probe_2, probe_3]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' && needs.probe_2.outputs.hit != 'true' && needs.probe_3.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-screen-shape
+      artifact-file: shape.json
+      destination: out/shape.json
+      verify-args: --shape out/shape.json --tls-profile artifacts/tls-profile/manifest.json
+
+  probe_5:
+    needs: [derive, probe_1, probe_2, probe_3, probe_4]
+    if: ${{ always() && needs.derive.result == 'success' && needs.probe_1.outputs.hit != 'true' && needs.probe_2.outputs.hit != 'true' && needs.probe_3.outputs.hit != 'true' && needs.probe_4.outputs.hit != 'true' }}
+    uses: ./.github/workflows/verify-screen-direct.yml
+    with:
+      artifact-name: derived-screen-shape
+      artifact-file: shape.json
+      destination: out/shape.json
+      verify-args: --shape out/shape.json --tls-profile artifacts/tls-profile/manifest.json
+
+  publish:
+    needs: [derive, probe_1, probe_2, probe_3, probe_4, probe_5]
+    if: ${{ always() && needs.derive.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout probe repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Require at least one successful direct probe
+        env:
+          PROBE_1: ${{ needs.probe_1.outputs.hit }}
+          PROBE_2: ${{ needs.probe_2.outputs.hit }}
+          PROBE_3: ${{ needs.probe_3.outputs.hit }}
+          PROBE_4: ${{ needs.probe_4.outputs.hit }}
+          PROBE_5: ${{ needs.probe_5.outputs.hit }}
         run: |
-          node tools/screen-shape/verify-live.mjs \
-            --shape out/shape.json \
-            --tls-profile artifacts/tls-profile/manifest.json \
-            --out out/screen-live-verify.json
+          set -euo pipefail
+          for hit in "$PROBE_1" "$PROBE_2" "$PROBE_3" "$PROBE_4" "$PROBE_5"; do
+            if [ "$hit" = "true" ]; then
+              echo "direct screen probe returned HTTP 200"
+              exit 0
+            fi
+          done
+          echo "no serial direct screen probe returned HTTP 200; refusing to publish" >&2
+          exit 1
+
+      - name: Download derived shape
+        uses: actions/download-artifact@v4
+        with:
+          name: derived-screen-shape
+          path: incoming
+
+      - name: Normalize derived shape
+        run: |
+          set -euo pipefail
+          found="$(find incoming -type f -name shape.json -print -quit)"
+          if [ -z "$found" ]; then
+            echo "shape.json not found in derived artifact" >&2
+            exit 1
+          fi
+          mkdir -p out
+          cp "$found" out/shape.json
 
       - name: Publish manifest and immutable shape
         env:
@@ -164,7 +268,7 @@ jobs:
 
       - name: Commit artifact update
         env:
-          TAG: ${{ steps.resolve.outputs.tag }}
+          TAG: ${{ needs.derive.outputs.tag }}
         run: |
           set -euo pipefail
           if [ -z "$(git status --porcelain -- artifacts)" ]; then

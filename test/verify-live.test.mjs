@@ -8,11 +8,10 @@ import {
   cipherArguments,
   decodeResponseBodyBytes,
   formatProbeDate,
-  formatRelayAddress,
   inspectSseBody,
   loadShape,
   loadTlsProfile,
-  parseRelayList,
+  parseArgs,
 } from '../tools/screen-shape/verify-live.mjs';
 
 const manifestUrl = new URL('../artifacts/manifest.json', import.meta.url);
@@ -101,26 +100,28 @@ test('buildScreenRequest expands {{oc_workspace}} and {{oc_project_id}} placehol
   assert.equal(built.projectId, crypto.createHash('sha1').update(`directory:${built.workspacePath}`).digest('hex'));
 });
 
-test('parseRelayList accepts host:port lines with comments and rejects malformed entries', () => {
-  const relays = parseRelayList([
-    '# comment',
-    '13.141.51.141:8443#NL',
-    '13.141.51.141:8443#duplicate',
-    '198.51.100.7:443',
-    'example.com:443',
-    'bad line',
-    'example.com:70000',
-    'example.com:0',
-    '[2001:db8::1]:443#test',
-  ].join('\n'));
-  assert.deepEqual(relays, [
-    { host: '13.141.51.141', port: 8443 },
-    { host: '198.51.100.7', port: 443 },
-    { host: 'example.com', port: 443 },
-    { host: '2001:db8::1', port: 443 },
+test('parseArgs accepts only direct probe options and rejects relay options', () => {
+  const opts = parseArgs([
+    '--shape', 'out/shape.json',
+    '--tls-profile', 'tls_profile.generated.json',
+    '--timeout-sec', '9',
+    '--out', 'out/result.json',
   ]);
-  assert.equal(formatRelayAddress(relays[3]), '[2001:db8::1]:443');
-  assert.equal(formatRelayAddress(relays[0]), '13.141.51.141:8443');
+  assert.equal(opts.shape, 'out/shape.json');
+  assert.equal(opts.manifest, null);
+  assert.equal(opts.tlsProfile, 'tls_profile.generated.json');
+  assert.equal(opts.timeoutSec, 9);
+  assert.equal(opts.out, 'out/result.json');
+  for (const arg of ['--relay', '--relays-url', '--attempts', '--concurrency', '--no-direct']) {
+    assert.throws(
+      () => parseArgs(['--shape', 'out/shape.json', arg]),
+      new RegExp(`unknown option ${arg}`),
+    );
+  }
+  assert.throws(
+    () => parseArgs(['--shape', 'out/shape.json', '--manifest', 'artifacts/manifest.json']),
+    /choose only one of --shape and --manifest/,
+  );
 });
 
 test('inspectSseBody requires a real finish_reason and detects upstream errors', () => {
