@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "revision": 4,
-  "shapeId": "ocshape_dd36f6862e6e63a0",
-  "sha256": "ba6269cc80b2f1eadcda50920161f651806ea7f78044438cf5c04b63c019d50e",
-  "shapeUrl": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/shapes/ba6269cc80b2f1eadcda50920161f651806ea7f78044438cf5c04b63c019d50e.json",
+  "revision": 5,
+  "shapeId": "ocshape_0ecbfba291835c66",
+  "sha256": "d1799e39fecfdf643743806e2d6c89cfdc5ab5f1b9161428aa63da46a2982e4e",
+  "shapeUrl": "https://raw.githubusercontent.com/Hi0721yep/opencode-screen-probe/main/artifacts/shapes/d1799e39fecfdf643743806e2d6c89cfdc5ab5f1b9161428aa63da46a2982e4e.json",
   "source": {
     "repo": "anomalyco/opencode",
     "tag": "v2.7.0",
@@ -12,5 +12,5 @@
     "license": "MIT"
   },
   "generatedAt": "2026-12-29T15:18:26.000Z",
-  "publishedAt": "2026-12-30T11:47:10.064Z"
+  "publishedAt": "2027-01-01T05:31:06.690Z"
 }
