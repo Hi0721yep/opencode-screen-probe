@@ -11,6 +11,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { captureOfficialRequest } from './capture.mjs';
+import { captureRewriteContract } from './capture-contract.mjs';
+import { buildRewriteProfile } from './rewrite-profile.mjs';
 import { validateScreenShape, SCREEN_SHAPE_MAX_BYTES } from './validate.mjs';
 
 const DEFAULT_MODEL = 'deepseek-v4.1-flash-free';
@@ -190,6 +192,7 @@ async function main() {
 
   const binary = path.resolve(args.binary);
   const captured = await captureOfficialRequest({ binary, tag, model });
+  const contractCaptured = await captureRewriteContract({ binary, tag, model });
   const { request, workspace, home, tmpRoot, version, mode, binaryInfo } = captured;
   const body = JSON.parse(request.bodyText);
   if (request.method !== 'POST' || request.url !== '/inference/openai/v1/chat/completions') {
@@ -210,6 +213,13 @@ async function main() {
 
   const system = sanitizePrompt(body.messages[0].content, { home, workspace, tmpRoot });
   if (!system.includes('{{oc_date}}')) throw new Error('official prompt date placeholder was not inserted');
+  const rewrite = buildRewriteProfile({
+    systemTemplate: system,
+    rawHeaders: request.headers,
+    titleRequest: contractCaptured.titleRequest,
+    compactionInitialRequest: contractCaptured.compactionInitialRequest,
+    compactionUpdateRequest: contractCaptured.compactionUpdateRequest,
+  });
   const normalizedBody = {
     ...body,
     messages: [
@@ -252,6 +262,7 @@ async function main() {
       }),
       body: normalizedBody,
     },
+    rewrite,
   };
   shape.shapeId = shapeIdFor(shape);
   const bytes = Buffer.byteLength(JSON.stringify(shape), 'utf8');
@@ -272,6 +283,7 @@ async function main() {
     tools: shape.request.body.tools.length,
     systemChars: system.length,
     maxCompletionTokens: shape.request.body.max_completion_tokens,
+    rewriteProfile: rewrite.schemaVersion === 1,
     out: outPath,
   }));
 }

@@ -29,10 +29,20 @@ const BODY_KEYS = new Set([
   'reasoning_effort', 'verbosity', 'service_tier', 'parallel_tool_calls',
   'metadata', 'safety_identifier', 'tool_stream',
 ]);
-const SHAPE_KEYS = new Set(['schemaVersion', 'shapeId', 'source', 'target', 'request']);
+const SHAPE_KEYS = new Set(['schemaVersion', 'shapeId', 'source', 'target', 'request', 'rewrite']);
 const SOURCE_KEYS = new Set(['repo', 'tag', 'commit', 'license', 'generatedAt']);
 const TARGET_KEYS = new Set(['model', 'provider', 'protocol']);
 const REQUEST_KEYS = new Set(['method', 'host', 'path', 'headers', 'body']);
+const REWRITE_PROFILE_SCHEMA_VERSION = 1;
+const REWRITE_KEYS = new Set(['schemaVersion', 'system', 'session', 'title', 'compaction']);
+const REWRITE_SYSTEM_KEYS = new Set(['dateMarker', 'workspaceMarker']);
+const REWRITE_SESSION_KEYS = new Set([
+  'headers', 'parentHeader', 'idPrefix', 'idTimestampHex', 'idSuffixLength',
+]);
+const REWRITE_TITLE_KEYS = new Set(['systemPrefix', 'userPrefixes', 'replySuffixes']);
+const REWRITE_COMPACTION_KEYS = new Set(['formatMarker', 'promptMarkers', 'trailingMessages']);
+const REWRITE_HEADER_TOKEN_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const REWRITE_ID_PREFIX_RE = /^[a-z0-9_]{1,16}$/;
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const safeString = (value, max = 1_000_000) =>
@@ -227,6 +237,109 @@ function validateBody(body, targetModel, errors) {
   }
 }
 
+function isMarkerString(value, max) {
+  return safeString(value, max) && value.length > 0 && !/[\r\n]/.test(value);
+}
+
+function validateMarkerList(value, label, errors, max = 512) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8) {
+    errors.push(`${label} must contain 1..8 non-empty strings`);
+    return;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!isMarkerString(value[i], max)) errors.push(`${label}[${i}] is invalid`);
+  }
+}
+
+function validateRewriteProfile(rewrite, systemTemplate, errors) {
+  if (!isObject(rewrite)) {
+    errors.push('rewrite must be an object');
+    return;
+  }
+  checkKnownKeys(rewrite, REWRITE_KEYS, 'rewrite', errors);
+  if (rewrite.schemaVersion !== REWRITE_PROFILE_SCHEMA_VERSION) {
+    errors.push(`rewrite.schemaVersion must be ${REWRITE_PROFILE_SCHEMA_VERSION}`);
+  }
+  if (!isObject(rewrite.system)) {
+    errors.push('rewrite.system must be an object');
+  } else {
+    checkKnownKeys(rewrite.system, REWRITE_SYSTEM_KEYS, 'rewrite.system', errors);
+    for (const key of ['dateMarker', 'workspaceMarker']) {
+      if (!isMarkerString(rewrite.system[key], 64)) errors.push(`rewrite.system.${key} is invalid`);
+    }
+    if (isMarkerString(rewrite.system.dateMarker, 64) &&
+        systemTemplate.indexOf(rewrite.system.dateMarker) <= 0) {
+      errors.push('rewrite.system.dateMarker must appear in the request system prompt after its first character');
+    }
+    if (isMarkerString(rewrite.system.workspaceMarker, 64) &&
+        !systemTemplate.includes(rewrite.system.workspaceMarker)) {
+      errors.push('rewrite.system.workspaceMarker must appear in the request system prompt');
+    }
+  }
+  if (!isObject(rewrite.session)) {
+    errors.push('rewrite.session must be an object');
+  } else {
+    const session = rewrite.session;
+    checkKnownKeys(session, REWRITE_SESSION_KEYS, 'rewrite.session', errors);
+    if (!Array.isArray(session.headers) || session.headers.length === 0 || session.headers.length > 8) {
+      errors.push('rewrite.session.headers must contain 1..8 lowercase header names');
+    } else {
+      const seen = new Set();
+      for (let i = 0; i < session.headers.length; i++) {
+        const name = session.headers[i];
+        if (typeof name !== 'string' || !REWRITE_HEADER_TOKEN_RE.test(name)) {
+          errors.push(`rewrite.session.headers[${i}] is invalid`);
+        } else if (seen.has(name)) {
+          errors.push(`rewrite.session.headers[${i}] is duplicated`);
+        } else {
+          seen.add(name);
+        }
+      }
+    }
+    if (typeof session.parentHeader !== 'string' || !REWRITE_HEADER_TOKEN_RE.test(session.parentHeader)) {
+      errors.push('rewrite.session.parentHeader is invalid');
+    } else if (Array.isArray(session.headers) && session.headers.includes(session.parentHeader)) {
+      errors.push('rewrite.session.parentHeader must not also be listed in rewrite.session.headers');
+    }
+    if (typeof session.idPrefix !== 'string' || !REWRITE_ID_PREFIX_RE.test(session.idPrefix)) {
+      errors.push('rewrite.session.idPrefix is invalid');
+    }
+    if (!Number.isInteger(session.idTimestampHex) || session.idTimestampHex < 1 || session.idTimestampHex > 32) {
+      errors.push('rewrite.session.idTimestampHex must be an integer from 1 to 32');
+    }
+    if (!Number.isInteger(session.idSuffixLength) || session.idSuffixLength < 1 || session.idSuffixLength > 64) {
+      errors.push('rewrite.session.idSuffixLength must be an integer from 1 to 64');
+    }
+  }
+  if (!isObject(rewrite.title)) {
+    errors.push('rewrite.title must be an object');
+  } else {
+    const title = rewrite.title;
+    checkKnownKeys(title, REWRITE_TITLE_KEYS, 'rewrite.title', errors);
+    if (!isMarkerString(title.systemPrefix, 512)) errors.push('rewrite.title.systemPrefix is invalid');
+    validateMarkerList(title.userPrefixes, 'rewrite.title.userPrefixes', errors, 256);
+    validateMarkerList(title.replySuffixes, 'rewrite.title.replySuffixes', errors, 256);
+  }
+  if (!isObject(rewrite.compaction)) {
+    errors.push('rewrite.compaction must be an object');
+  } else {
+    const compaction = rewrite.compaction;
+    checkKnownKeys(compaction, REWRITE_COMPACTION_KEYS, 'rewrite.compaction', errors);
+    if (!isMarkerString(compaction.formatMarker, 256)) errors.push('rewrite.compaction.formatMarker is invalid');
+    validateMarkerList(compaction.promptMarkers, 'rewrite.compaction.promptMarkers', errors, 512);
+    if (!Number.isInteger(compaction.trailingMessages) || compaction.trailingMessages < 1 ||
+        compaction.trailingMessages > 16) {
+      errors.push('rewrite.compaction.trailingMessages must be an integer from 1 to 16');
+    }
+  }
+}
+
+function shapeSystemTemplate(shape) {
+  const messages = Array.isArray(shape?.request?.body?.messages) ? shape.request.body.messages : [];
+  const system = messages.find((message) => isObject(message) && message.role === 'system');
+  return typeof system?.content === 'string' ? system.content : '';
+}
+
 export function validateScreenShape(shape) {
   const errors = [];
   if (!isObject(shape)) return { ok: false, errors: ['shape must be a JSON object'] };
@@ -272,6 +385,9 @@ export function validateScreenShape(shape) {
     }
     validateHeaders(shape.request.headers, errors);
     validateBody(shape.request.body, shape.target?.model, errors);
+  }
+  if (shape.rewrite !== undefined) {
+    validateRewriteProfile(shape.rewrite, shapeSystemTemplate(shape), errors);
   }
 
   const bytes = textEncoder.encode(JSON.stringify(shape)).length;

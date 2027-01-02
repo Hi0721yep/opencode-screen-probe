@@ -61,6 +61,13 @@ following structure (validated by `tools/screen-shape/validate.mjs`):
 - `target`: `model`, `provider`, `protocol` (`openai-chat`)
 - `request`: `method`, fixed `host=opencode.ai`, fixed
   `path=/inference/openai/v1/chat/completions`, `headers`, `body`
+- `rewrite` (optional): semantic rewrite contract derived from the same release
+  binary, with `schemaVersion: 1` and four sections: `system` (`dateMarker`,
+  `workspaceMarker`), `session` (`headers`, `parentHeader`, `idPrefix`,
+  `idTimestampHex`, `idSuffixLength`), `title` (`systemPrefix`,
+  `userPrefixes`, `replySuffixes`) and `compaction` (`formatMarker`,
+  `promptMarkers`, `trailingMessages`). Shapes without `rewrite` remain valid
+  and consumers fall back to their built-in defaults.
 
 The request is fully rendered by the official release binary; dynamic values
 are normalized to placeholders or canonical values and filled at request time:
@@ -87,7 +94,8 @@ The validator enforces a strict allowlist: fixed endpoint, `Bearer public`,
 official User-Agent shape, required `x-opencode-project` (40-hex or
 `{{oc_project_id}}`), streaming usage, at least one tool, message roles, known
 placeholders only, header count/no CRLF/no transport-managed headers, no
-unknown body keys, and a 512 KiB size cap.
+unknown body keys, strict `rewrite` profile keys/types plus marker presence in
+the system template, and a 512 KiB size cap.
 
 ## Local derivation
 
@@ -129,11 +137,18 @@ path -> `{{oc_workspace}}`, workspace-derived project ID -> `{{oc_project_id}}`)
 verifies the official transport header tail, validates the result, and exits
 non-zero on any sanitization leak or validation error. Outbound network is
 blocked through a closed local proxy so the capture cannot accidentally hit the
-real upstream.
+real upstream. `derive.mjs` then runs `tools/screen-shape/capture-contract.mjs`,
+which starts the same release binary as a loopback `opencode serve` process and
+drives its public session API (create -> prompt -> compact -> follow-up ->
+compact) through a mock OpenAI endpoint to capture the binary's own title
+helper and initial/update compaction prompts; `tools/screen-shape/rewrite-profile.mjs`
+turns those captures and the sanitized system template into the `rewrite`
+profile embedded in the shape.
 
-`publish.mjs` never rewrites an existing immutable shape file, bumps
-`manifest.revision` only when the artifact content changes, and leaves the
-manifest untouched when the derived bytes match the already-published artifact.
+`publish.mjs` never rewrites an existing immutable shape file and bumps
+`manifest.revision` only when the semantic `shapeId` (which excludes
+`source.generatedAt`) changes. A scheduled re-derivation of the same release
+with a fresh `generatedAt` leaves the manifest and `artifacts/shapes/` untouched.
 
 ## Screen wire capture
 
@@ -165,18 +180,23 @@ behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
 
 ## GitHub Actions
 
-`.github/workflows/derive-screen-shape.yml` runs every 30 minutes and on manual
-`workflow_dispatch` (optional stable tag input):
+`.github/workflows/ci.yml` runs `node --test test/*.test.mjs` on pushes, pull
+requests and manual dispatch with `contents: read`.
 
-1. resolves the latest stable official `vX.Y.Z` tag (or uses the dispatch
-   input) and its official commit;
+`.github/workflows/derive-screen-shape.yml` pulls upstream on its own 15-minute
+schedule (and remains manually dispatchable with an optional stable tag input);
+no external service triggers it:
+
+1. resolves the latest stable official `vX.Y.Z` tag (or uses the manual
+   dispatch input) and its official commit;
 2. downloads the matching `@opencode/cli-linux-x64` release tarball, verifies
    the npm `dist.integrity` SHA-512 and `dist.shasum` SHA-1, and caches the
    extracted binary by tag;
 3. derives from that release binary (verifying `--version` and logging the
-   binary SHA-256) with a deterministic `generatedAt` reused when the published
-   manifest already targets the same tag;
-4. validates the shape and uploads it as a short-lived workflow artifact;
+   binary SHA-256) with a fresh `generatedAt` timestamp (content identity is
+   determined by `shapeId`, not the timestamp);
+4. validates the shape (including the captured `rewrite` profile) and uploads
+   it as a short-lived workflow artifact;
 5. runs up to five serial direct-probe child jobs (`probe_1` through
    `probe_5`), each on a fresh GitHub-hosted runner. Every probe runs
    `tools/screen-shape/verify-live.mjs`: it builds a fresh screen request from
@@ -191,16 +211,25 @@ behavior; it is not published to `artifacts/` or consumed by the Cron Worker.
    succeeded (`hit=true`), failing closed if all probes miss or no result is
    observed.
 
-`update-tls-profile.yml` uses the same serial direct-probe workflow with the
-derived TLS profile before publishing a new profile. No secrets are required
-and CI never calls the production admin API; `GITHUB_TOKEN` with
-`contents: write` is used only to commit artifact updates back to this
-repository.
+`update-tls-profile.yml` runs on its own three-hour schedule and uses the same
+serial direct-probe workflow with the derived TLS profile before publishing a
+new profile. Top-level workflow permissions are `contents: read`; only the
+`publish` job receives `contents: write` to commit artifact updates back to this
+repository. No secrets are required in this repository, no external service
+triggers these workflows, and CI never calls the production admin API. The
+gateway's Cron Worker pulls the published manifests and artifacts into KV on a
+five-minute schedule and never dispatches workflows or CI.
+
+The `rewrite` profile is a new optional shape field. Publish a profile-bearing
+shape only after the gateway runtime that accepts `rewrite` has been deployed;
+older runtimes reject unknown top-level shape keys.
 
 ## Cron Worker
 
-`cron-worker/` is a scheduled Worker with no public HTTP route (all requests
-return 404). Every 30 minutes it:
+`cron-worker/` is the reference copy of the scheduled sync Worker (no public
+HTTP route; all requests return 404). The deployable copy with the pull-only
+release watcher and runtime-config support lives in the gateway repository.
+Every 30 minutes this reference copy:
 
 1. fetches `MANIFEST_URL` (cache-busted) and validates the manifest;
 2. fetches the immutable shape URL, verifies SHA-256, validates the shape

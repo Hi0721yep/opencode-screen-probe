@@ -65,6 +65,30 @@ function main() {
   const existing = readJsonIfExists(manifestPath);
   const existingRevision = Number.isInteger(existing?.revision) && existing.revision >= 1 ? existing.revision : 0;
 
+  // shapeId hashes the whole shape except source.generatedAt, so a scheduled
+  // re-derivation of the same release with a fresh timestamp keeps the same
+  // shapeId. Only a semantic change publishes a new immutable artifact and
+  // bumps the manifest revision; unchanged derivations leave artifacts alone.
+  const unchanged = Boolean(existing &&
+    existing.schemaVersion === 1 &&
+    existing.channel === 'stable' &&
+    existing.shapeId === shape.shapeId &&
+    existing.source?.repo === shape.source.repo &&
+    existing.source?.tag === shape.source.tag &&
+    existing.source?.commit === shape.source.commit &&
+    typeof existing.sha256 === 'string' && /^[0-9a-f]{64}$/.test(existing.sha256));
+
+  if (unchanged) {
+    console.log(JSON.stringify({
+      changed: false,
+      revision: existingRevision,
+      sha256: existing.sha256,
+      shapeId: shape.shapeId,
+      tag: shape.source.tag,
+    }));
+    return;
+  }
+
   fs.mkdirSync(shapesDir, { recursive: true });
   if (fs.existsSync(shapeFile)) {
     const existingBytes = fs.readFileSync(shapeFile);
@@ -73,22 +97,6 @@ function main() {
     }
   } else {
     fs.writeFileSync(shapeFile, bytes, { mode: 0o644 });
-  }
-
-  const unchanged = existing &&
-    existing.schemaVersion === 1 &&
-    existing.channel === 'stable' &&
-    existing.shapeId === shape.shapeId &&
-    existing.sha256 === sha256 &&
-    existing.shapeUrl === shapeUrl &&
-    existing.source?.repo === shape.source.repo &&
-    existing.source?.tag === shape.source.tag &&
-    existing.source?.commit === shape.source.commit &&
-    (existing.generatedAt ?? undefined) === (shape.source.generatedAt ?? undefined);
-
-  if (unchanged) {
-    console.log(JSON.stringify({ changed: false, revision: existingRevision, sha256, shapeId: shape.shapeId, tag: shape.source.tag }));
-    return;
   }
 
   const revision = existingRevision + 1;
